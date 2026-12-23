@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework Condition="'$(TargetFramework)' == ''">net$(NETCoreSdkVersion.Split('.')[0]).0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PublishAot>true</PublishAot>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
@@ -9,7 +9,7 @@
     <SharpBindInputProject>../Fixture/Fixture.csproj</SharpBindInputProject>
     <SharpBindStrictDocumentation>true</SharpBindStrictDocumentation>
     <SharpBindPythonProject>../python</SharpBindPythonProject>
-    <SharpBindGeneratorPath>$(MSBuildThisFileDirectory)../../src/SharpBind.Generator/bin/$(Configuration)/net9.0/SharpBind.Generator.dll</SharpBindGeneratorPath>
+    <SharpBindGeneratorPath>$(MSBuildThisFileDirectory)../../src/SharpBind.Generator/bin/$(Configuration)/$(TargetFramework)/SharpBind.Generator.dll</SharpBindGeneratorPath>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <Import Project="../../build/SharpBind.targets" />

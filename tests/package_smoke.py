@@ -337,7 +337,7 @@ def build_scalar(workspace, wheels, full):
         else f'<ProjectReference Include="{(ROOT / "src/SharpBind/SharpBind.csproj").as_posix()}" />'
     )
     (managed / "ScalarManaged.csproj").write_text(
-        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework>'
+        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework>'
         "<GenerateDocumentationFile>true</GenerateDocumentationFile></PropertyGroup>"
         f"<ItemGroup>{reference}</ItemGroup></Project>",
         encoding="utf-8",
@@ -372,7 +372,7 @@ def build_scalar(workspace, wheels, full):
     properties.find("SharpBindPythonProject").text = ".."
     if not full:
         properties.find("SharpBindGeneratorPath").text = (
-            ROOT / "src/SharpBind.Generator/bin/Release/net9.0/SharpBind.Generator.dll"
+            ROOT / "src/SharpBind.Generator/bin/$(Configuration)/$(TargetFramework)/SharpBind.Generator.dll"
         ).as_posix()
         for imported in tree.getroot().findall("Import"):
             imported.set("Project", (ROOT / "build/SharpBind.targets").as_posix())
