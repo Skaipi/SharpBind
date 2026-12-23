@@ -3,6 +3,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
     <NativeLib>Shared</NativeLib>
+    <!-- Keep the assembly-based filename used by wheel staging and the Python loader on .NET 11+ Unix. -->
+    <UseNativeLibPrefix>false</UseNativeLibPrefix>
     <ImplicitUsings Condition="'$(ImplicitUsings)' == ''">enable</ImplicitUsings>
     <Nullable Condition="'$(Nullable)' == ''">enable</Nullable>
     <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Speed</OptimizationPreference>
