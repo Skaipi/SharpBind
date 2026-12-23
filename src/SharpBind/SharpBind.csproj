@@ -10,7 +10,7 @@
     <PackageTags>python;bindings;interop;nativeaot</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Description>Generate Python and C ABI bindings for annotated .NET libraries.</Description>
     <PackageType>Dependency;Template</PackageType>
     <PackageReadmeFile>README.md</PackageReadmeFile>

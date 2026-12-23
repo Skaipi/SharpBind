@@ -9,7 +9,7 @@
     <SharpBindPythonProject>..</SharpBindPythonProject>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="SharpBind" Version="[0.1.0]" />
+    <PackageReference Include="SharpBind" Version="[0.2.0]" />
     <ProjectReference Include="$(SharpBindInputProject)" />
   </ItemGroup>
 </Project>
