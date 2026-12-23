@@ -48,35 +48,14 @@ internal static class ContractValidator
             throw new BindingValidationException($"{member}: constructors cannot be named.");
     }
 
-    internal static BindingType Map(Type type, bool result, NullabilityState nullable)
-    {
-        var mapped = TypeMapping.Map(type, result);
-        bool allowsNull = !type.IsValueType && nullable != NullabilityState.NotNull;
-
-        if (mapped.Kind == LogicalTypeKind.Tensor)
-        {
-            if (nullable == NullabilityState.Nullable) throw new NotSupportedException("Tensor owners must be non-null.");
-            allowsNull = false;
-        }
-
-        return mapped with
-        {
-            Logical = mapped.Logical with
-            {
-                Nullable = allowsNull
-            }
-        };
-    }
-
-    internal static object? Default(ParameterInfo parameter)
+    internal static object? Default(ParameterInfo parameter, BindingType type)
     {
         if (!parameter.HasDefaultValue)
             return null;
         object? value = parameter.DefaultValue;
         if (value is DBNull or Missing || value is double d && !double.IsFinite(d) || value is float f && !float.IsFinite(f))
             throw new NotSupportedException($"Unsupported default value for {parameter.Member}.{parameter.Name}.");
-        if (value is null && (parameter.ParameterType.IsValueType ||
-            new NullabilityInfoContext().Create(parameter).ReadState == NullabilityState.NotNull))
+        if (value is null && !type.Logical.Nullable)
             throw new NotSupportedException($"Null default contradicts the type of {parameter.Member}.{parameter.Name}.");
         return value;
     }

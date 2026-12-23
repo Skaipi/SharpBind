@@ -64,6 +64,49 @@ Boolean scalars use a byte on the native boundary; boolean tensors remain unsupp
 The maximum tensor rank is maintained in `native/dtypes.h` and `src/SharpBind/Interop/TensorDescriptorValidation.cs`.
 Device and access flag rules must likewise agree between managed validation and the C adapter.
 
+## Copied collection buffers
+
+Lists, sets and dictionaries use `uint8_t*` plus an `int64_t` byte length for inputs,
+and `uint8_t**` plus `int64_t*` for results. The existing buffer release export owns
+the complete result allocation. No nested allocations or object handles cross the ABI.
+The schema's `list`, `set` and `dictionary` kinds contain an `item` type description;
+dictionaries also contain a `key` type description. Each description carries its own nullability.
+
+Keep `src/SharpBind/Interop/CollectionReader.cs`, the codec implementations in
+`src/SharpBind/Interop/Collections`, and
+`python/common-runtime/src/sharpbind_runtime/_collections.py` aligned.
+`CollectionCodecs.cs` contains the factories used by generated exports;
+see [understanding collection codecs](collection-codecs.md) for their composition
+and the division of responsibilities between files.
+The payload begins with a signed little-endian 64-bit element count; `-1` denotes
+a nullable null container and `0` denotes an empty container.
+Primitive items form a contiguous block using their native byte order and ABI width,
+including one-byte Booleans restricted to 0 or 1.
+Strings contain a signed little-endian 64-bit UTF-8 byte length followed by those bytes;
+`-1` denotes a nullable null string. Nested containers recursively use this same encoding.
+Dictionaries contain a key block followed by a value block, both with the outer count.
+Readers reject invalid counts, truncated blocks and trailing bytes before invoking user code.
+Collection codecs are composed as closed generic calls in generated C# for Native AOT.
+
+The managed reader uses a bounded span over the call-owned input buffer. Scalar lists
+are copied directly into their final list storage, and strings decode directly from UTF-8 spans.
+Dictionary decoding uses independent cursors for the key and value blocks, avoiding
+temporary key and value arrays. Encoding uses one growable byte buffer and copies its
+written span into the independently owned native result allocation. The scalar writer
+copies storage directly for an exact `List<T>` and enumerates derived lists to preserve
+their order. Dictionaries snapshot pairs once to preserve key/value association,
+and lazy managed sequences are materialized once to determine their count.
+
+Python decodes native result buffers through temporary memoryviews. Scalar views are
+converted directly into Python containers, without cloning the payload or building an
+intermediate numeric array. All views must be released before the result allocation is
+freed, including on failures with retained exception tracebacks. Python input encoding
+extends its byte buffer from existing scalar buffers without creating a `tobytes()` clone.
+Check the remaining byte budget before allocating a scalar block. Pass the ctypes
+array directly to the native call so the temporary buffer can be released at call exit.
+Buffer growth and reconstruction of independently owned results can still require copies;
+these implementation optimizations do not change the payload format or ownership rules.
+
 ## Changing supported platforms
 
 Update `build/python/sharpbind_pack/_platform.py`.

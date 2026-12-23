@@ -319,12 +319,15 @@ public class BindingGeneratorTests
     [TestMethod]
     public void TensorLeasesRequireNumericNonNullInputs()
     {
-        var mapped = ContractValidator.Map(typeof(Tensor<double>), false, NullabilityState.NotNull);
+        static void Inputs(Tensor<double> required, Tensor<double>? optional) { }
+        var parameters = ((Action<Tensor<double>, Tensor<double>?>)Inputs).Method.GetParameters();
+        var context = new NullabilityInfoContext();
+        var mapped = TypeMapping.Map(context.Create(parameters[0]), isResult: false);
         Assert.AreEqual(LogicalTypeKind.Tensor, mapped.Kind);
         Assert.AreEqual(TensorLifetime.Retainable, mapped.Logical.Lifetime);
         Assert.IsFalse(mapped.Logical.Nullable);
         Assert.ThrowsException<NotSupportedException>(() =>
-            ContractValidator.Map(typeof(Tensor<double>), false, NullabilityState.Nullable));
+            TypeMapping.Map(context.Create(parameters[1]), isResult: false));
         Assert.AreEqual(LogicalTypeKind.Tensor, TypeMapping.Map(typeof(Tensor<double>), true).Kind);
         Assert.ThrowsException<NotSupportedException>(() =>
             TypeMapping.Map(typeof(Tensor<bool>), false));
@@ -594,6 +597,21 @@ public class BindingGeneratorTests
         Assert.IsFalse(stub.Contains("_sb"));
         Assert.IsFalse(python.Contains("sharpbind_runtime"));
         Assert.IsFalse(python.Contains("TensorInput"));
+    }
+
+    [TestMethod]
+    public void CollectionResultTypesRemainValidWhenMethodsShadowBuiltins()
+    {
+        Generate(Define(type =>
+        {
+            Method(type, "List");
+            Method(type, "Dict");
+            Method(type, "Set");
+            Method(type, "Values", typeof(List<Dictionary<int, HashSet<int>>>));
+        }));
+
+        string stub = File.ReadAllText(Path.Combine(PackageDirectory, "_bindings.pyi"));
+        StringAssert.Contains(stub, "_builtins.list[_builtins.dict[int, _builtins.set[int]");
     }
 
     [TestMethod]

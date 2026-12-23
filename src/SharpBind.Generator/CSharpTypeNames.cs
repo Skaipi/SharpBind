@@ -26,7 +26,10 @@ internal static class CSharpTypeNames
     /// <summary>
     /// Returns a fully qualified C# type name with escaped identifiers.
     /// </summary>
-    public static string Format(Type type)
+    public static string Format(Type type) => Format(type, type.GetGenericArguments().Select(Format).ToArray());
+
+    // Collection arguments are already mapped and include their nullable annotations.
+    public static string Format(Type type, string[] genericArguments)
     {
         if (type.IsArray)
         {
@@ -41,7 +44,6 @@ internal static class CSharpTypeNames
         for (Type? current = type; current is not null; current = current.DeclaringType)
             hierarchy.Push(current);
 
-        var genericArguments = type.GetGenericArguments();
         var names = new List<string>();
         var argumentOffset = 0;
 
@@ -55,12 +57,7 @@ internal static class CSharpTypeNames
 
             if (ownArgumentCount > 0)
             {
-                var arguments = genericArguments
-                    .Skip(argumentOffset)
-                    .Take(ownArgumentCount)
-                    .Select(Format);
-
-                name += $"<{string.Join(", ", arguments)}>";
+                name += $"<{string.Join(", ", genericArguments, argumentOffset, ownArgumentCount)}>";
             }
 
             names.Add(EscapeName(name));

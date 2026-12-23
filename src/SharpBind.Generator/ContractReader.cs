@@ -94,7 +94,9 @@ internal static class ContractReader
         var constructor = member is ConstructorInfo;
         var name = constructor ? "__init__" : PythonNames.Identifier(annotation.Name ?? PythonNames.SnakeCase(member.Name));
         var arguments = ReadArguments(member);
-        var bindingType = constructor ? ReadResult((ConstructorInfo)member) : ReadResult((MethodInfo)member);
+        var bindingType = member is MethodInfo method
+            ? TypeMapping.Map(new NullabilityInfoContext().Create(method.ReturnParameter), isResult: true)
+            : TypeMapping.Map(typeof(void), isResult: true);
         return new(name, prefix + "_" + BindingJson.Hash(name)[..24], member.Name,
             constructor, member.IsStatic, bindingType, arguments, docs.Read(Declaration(member), arguments));
     }
@@ -110,18 +112,6 @@ internal static class ContractReader
         // Metadata tokens identify the same member before and after substitution.
         return definition.GetMethods(Members).Cast<MethodBase>().Concat(definition.GetConstructors(Members))
             .Single(candidate => candidate.MetadataToken == member.MetadataToken);
-    }
-
-    private static BindingType ReadResult(MethodInfo method)
-    {
-        var mayReturnNull = new NullabilityInfoContext().Create(method.ReturnParameter).ReadState;
-        return ContractValidator.Map(method.ReturnType, true, mayReturnNull);
-    }
-
-    private static BindingType ReadResult(ConstructorInfo constructor)
-    {
-        var mayReturnNull = NullabilityState.Nullable;
-        return ContractValidator.Map(typeof(void), true, mayReturnNull);
     }
 
     private static ExportArgument[] ReadArguments(MethodBase member)
@@ -144,10 +134,10 @@ internal static class ContractReader
     private static ExportArgument ReadArgument(ParameterInfo parameter, int index)
     {
         string source = parameter.Name ?? "arg" + index;
-        var type = ContractValidator.Map(parameter.ParameterType, false,
-            new NullabilityInfoContext().Create(parameter).ReadState);
+        var info = new NullabilityInfoContext().Create(parameter);
+        var type = TypeMapping.Map(info, isResult: false);
         return new(PythonNames.Parameter(source), "a" + index, source, type,
-            parameter.HasDefaultValue, ContractValidator.Default(parameter));
+            parameter.HasDefaultValue, ContractValidator.Default(parameter, type));
     }
 
     private static void ValidateIdentities(IEnumerable<ExportClass> classes)

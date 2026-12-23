@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -43,6 +44,21 @@ public unsafe class CopiedValues
     public void WriteString(string? value, byte** result, long* length, bool nullable) =>
         WriteArray(value is null ? null : Utf8.GetBytes(value), result, length, nullable);
 
+    public T ReadCollection<T>(byte* data, long length, CopiedValueCodec<T> codec)
+    {
+        var reader = new CollectionReader(new ReadOnlySpan<byte>(data, Validate(data, length)));
+        T value = codec.Read(ref reader);
+        if (reader.RemainingBytes != 0) throw new ArgumentException("Trailing copied collection data.");
+        return value;
+    }
+
+    public void WriteCollection<T>(T value, byte** result, long* length, CopiedValueCodec<T> codec)
+    {
+        var writer = new ArrayBufferWriter<byte>();
+        codec.Write(writer, value);
+        WriteBuffer(writer.WrittenSpan, result, length);
+    }
+
     public void WriteArray<T>(T[]? value, T** result, long* length, bool nullable) where T : unmanaged
     {
         if (value is null)
@@ -52,6 +68,11 @@ public unsafe class CopiedValues
             return;
         }
 
+        WriteBuffer<T>(value, result, length);
+    }
+
+    private void WriteBuffer<T>(ReadOnlySpan<T> value, T** result, long* length) where T : unmanaged
+    {
         if (value.Length == 0) return;
 
         T* buffer = (T*)NativeMemory.Alloc(checked((nuint)value.Length * (nuint)sizeof(T)));
@@ -59,7 +80,7 @@ public unsafe class CopiedValues
 
         try
         {
-            value.AsSpan().CopyTo(new Span<T>(buffer, value.Length));
+            value.CopyTo(new Span<T>(buffer, value.Length));
             if (!Buffers.TryAdd((nint)buffer, 0)) throw new InvalidOperationException("Buffer already registered.");
         }
         catch

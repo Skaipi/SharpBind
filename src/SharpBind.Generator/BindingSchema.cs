@@ -60,6 +60,11 @@ internal static class BindingSchema
             result["access"] = type.Logical.Access;
             result["lifetime"] = type.Logical.Lifetime;
         }
+        if (type.IsCollection)
+        {
+            result["item"] = SchemaType(type.Item)!;
+            if (type.Key is not null) result["key"] = SchemaType(type.Key)!;
+        }
         return result;
     }
 }

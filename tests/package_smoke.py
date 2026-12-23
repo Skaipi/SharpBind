@@ -347,7 +347,16 @@ def build_scalar(workspace, wheels, full):
         "public static class ScalarApi {\n"
         "/// <summary>Return the supplied value.</summary>\n"
         '/// <param name="value">The value to return.</param>\n'
-        "[SharpBind.PythonExport] public static int Echo(int value) => value;\n}\n",
+        "[SharpBind.PythonExport] public static int Echo(int value) => value;\n"
+        "/// <summary>Copy a list without NumPy.</summary>\n"
+        '/// <param name="value">Items to copy.</param>\n'
+        "[SharpBind.PythonExport] public static System.Collections.Generic.List<int> List(System.Collections.Generic.List<int> value) => value;\n"
+        "/// <summary>Copy a dictionary without NumPy.</summary>\n"
+        '/// <param name="value">Entries to copy.</param>\n'
+        "[SharpBind.PythonExport] public static System.Collections.Generic.Dictionary<string, bool> Dictionary(System.Collections.Generic.Dictionary<string, bool> value) => value;\n"
+        "/// <summary>Copy a set without NumPy.</summary>\n"
+        '/// <param name="value">Items to copy.</param>\n'
+        "[SharpBind.PythonExport] public static System.Collections.Generic.HashSet<double> Set(System.Collections.Generic.HashSet<double> value) => value;\n}\n",
         encoding="utf-8",
     )
     template = (

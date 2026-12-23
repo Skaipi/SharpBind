@@ -23,7 +23,7 @@ FLOAT_LIMITS = {
 }
 
 
-def _scalar(value, spec):
+def _checked_scalar(value, spec):
     dtype = spec["dtype"]
     if dtype == "bool":
         value = operator.index(value)
@@ -40,7 +40,11 @@ def _scalar(value, spec):
         value = float(value)
         if math.isfinite(value) and abs(value) > FLOAT_LIMITS[dtype]:
             raise OverflowError(f"Value does not fit {dtype}")
-    return getattr(ct, spec["ct"])(value)
+    return value
+
+
+def _scalar(value, spec):
+    return getattr(ct, spec["ct"])(_checked_scalar(value, spec))
 
 
 def _input(value, spec, keepalive):
@@ -61,6 +65,15 @@ def _input(value, spec, keepalive):
         return [memory.descriptor_address()]
 
     element = getattr(ct, spec["ct"])
+    if kind in ("list", "dictionary", "set"):
+        from ._collections import encode_collection
+
+        encoded = encode_collection(value, spec)
+        buffer = (ct.c_uint8 * len(encoded)).from_buffer(encoded)
+        # ctypes accepts the array directly. Casting it creates a reference
+        # cycle that keeps the exported bytearray alive after the call.
+        keepalive.append(buffer)
+        return [buffer, len(encoded)]
     if value is None:
         if not spec["nullable"]:
             raise TypeError("None violates this parameter's non-null contract")

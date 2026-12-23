@@ -2,7 +2,7 @@ namespace SharpBind.Generator;
 
 internal static class PythonTypes
 {
-    // Python always map one types one to one
+    // Arguments accept protocols recursively. Results are owned Python containers.
     internal static string TypeSignatures(LogicalType type, bool isResult = false)
     {
         string result = type.Kind switch
@@ -10,13 +10,19 @@ internal static class PythonTypes
             LogicalTypeKind.Void => "None",
             LogicalTypeKind.Scalar => ScalarSignature(type.Element),
             LogicalTypeKind.String => "str",
+            LogicalTypeKind.List or LogicalTypeKind.Set when !isResult =>
+                $"_abc.Iterable[{TypeSignatures(type.Item!)}]",
+            LogicalTypeKind.Dictionary when !isResult =>
+                $"_abc.Mapping[{TypeSignatures(type.Key!)}, {TypeSignatures(type.Item!)}]",
+            LogicalTypeKind.List => $"list[{TypeSignatures(type.Item!, isResult)}]",
+            LogicalTypeKind.Set => $"set[{TypeSignatures(type.Item!, isResult)}]",
+            LogicalTypeKind.Dictionary => $"dict[{TypeSignatures(type.Key!, isResult)}, {TypeSignatures(type.Item!, isResult)}]",
             LogicalTypeKind.Array when isResult => $"_npt.NDArray[_np.{BindingJson.EnumName(type.Element)}]",
             LogicalTypeKind.Array => "_npt.ArrayLike",
             LogicalTypeKind.Tensor => $"_npt.NDArray[_np.{BindingJson.EnumName(type.Element)}]",
             _ => throw new ArgumentOutOfRangeException(nameof(type), "Unsupported logical type kind.")
         };
-        result = type?.Nullable == true ? result + " | None" : result;
-        return result;
+        return type.Nullable ? result + " | None" : result;
     }
 
     private static string ScalarSignature(LogicalElement element)
@@ -48,8 +54,7 @@ internal static class CsharpTypes
         {
             LogicalTypeKind.Void => throw new ArgumentException("Void function argument.", nameof(type)),
             LogicalTypeKind.Scalar => $"{type.NativeTypeName} {name}",
-            LogicalTypeKind.String => $"{type.NativeTypeName}* {name}",
-            LogicalTypeKind.Array => $"{type.NativeTypeName}* {name}",
+            _ when type.IsBuffer => $"{type.NativeTypeName}* {name}",
             LogicalTypeKind.Tensor => $"global::SharpBind.Interop.TensorDescriptor* {name}",
             _ => throw new ArgumentOutOfRangeException(nameof(type), "Unsupported logical type kind.")
         };
@@ -68,8 +73,7 @@ internal static class CsharpTypes
         string mainType = type.Kind switch
         {
             LogicalTypeKind.Scalar => $"{type.NativeTypeName}* result",
-            LogicalTypeKind.String => $"{type.NativeTypeName}** result",
-            LogicalTypeKind.Array => $"{type.NativeTypeName}** result",
+            _ when type.IsBuffer => $"{type.NativeTypeName}** result",
             LogicalTypeKind.Tensor => "global::SharpBind.Interop.TensorDescriptor* result",
             _ => throw new ArgumentOutOfRangeException(nameof(type), "Unsupported logical type kind.")
         };
@@ -96,8 +100,7 @@ internal static class CTypes
         {
             LogicalTypeKind.Void => throw new ArgumentException("Void function argument.", nameof(type)),
             LogicalTypeKind.Scalar => $"{type.CTypeName} {name}",
-            LogicalTypeKind.String => $"const {type.CTypeName}* {name}",
-            LogicalTypeKind.Array => $"const {type.CTypeName}* {name}",
+            _ when type.IsBuffer => $"const {type.CTypeName}* {name}",
             LogicalTypeKind.Tensor when type.IsTensorOwner => $"sb_tensor* {name}",
             LogicalTypeKind.Tensor => $"const sb_tensor* {name}",
             _ => throw new ArgumentOutOfRangeException(nameof(type), "Unsupported logical type kind.")
@@ -117,8 +120,7 @@ internal static class CTypes
         string mainType = type.Kind switch
         {
             LogicalTypeKind.Scalar => $"{type.CTypeName}* result",
-            LogicalTypeKind.String => $"{type.CTypeName}** result",
-            LogicalTypeKind.Array => $"{type.CTypeName}** result",
+            _ when type.IsBuffer => $"{type.CTypeName}** result",
             LogicalTypeKind.Tensor => $"sb_tensor* result",
             _ => throw new ArgumentOutOfRangeException(nameof(type), "Unsupported logical type kind.")
         };

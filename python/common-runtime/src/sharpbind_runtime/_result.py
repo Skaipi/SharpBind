@@ -9,7 +9,7 @@ class _Result:
     def __init__(self, spec):
         self.spec = spec
         self.length = ct.c_int64()
-        self.buffer = spec["kind"] in ("array", "string")
+        self.buffer = spec["kind"] in ("array", "string", "list", "dictionary", "set")
         if spec["kind"] == "void":
             self.output = None
         elif spec["kind"] == "tensor":
@@ -52,7 +52,8 @@ class _Result:
             )
         try:
             length = self.length.value
-            if length == -1 and self.spec["nullable"]:
+            collection = self.spec["kind"] in ("list", "dictionary", "set")
+            if length == -1 and self.spec["nullable"] and not collection:
                 return None
             if (
                 length < 0
@@ -60,6 +61,15 @@ class _Result:
                 or (length and not self.output)
             ):
                 raise RuntimeError("Invalid native result buffer")
+            if collection:
+                from ._collections import decode_collection
+
+                # Decode while the allocation is live, without cloning the entire
+                # payload. The decoder releases its views before the free below.
+                address = ct.cast(self.output, ct.c_void_p).value or 0
+                return decode_collection(
+                    (ct.c_uint8 * length).from_address(address), self.spec
+                )
             if self.spec["kind"] == "string":
                 return (
                     ct.string_at(self.output, length).decode("utf-8") if length else ""

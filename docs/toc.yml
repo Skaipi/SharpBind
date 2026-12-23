@@ -22,3 +22,5 @@
       href: contributing.md
     - name: ABI maintenance
       href: abi-maintenance.md
+    - name: Collection codec internals
+      href: collection-codecs.md
