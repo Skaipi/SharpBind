@@ -1,8 +1,107 @@
 # Configuration and build integration
 
-The native bridge owns native compilation. Managed libraries can also generate
-Python wrappers during ordinary builds by setting `SharpBindPythonModuleName`.
-Outputs default to `artifacts/sharpbind/<configuration>/<framework>/python/<module>`.
+A SharpBind project has three sources of configuration. The **managed
+library** selects exports with `[PythonExport]`. The **native bridge**
+references that library and compiles the generated entry points. The
+**Python project** defines how users install and import the package.
+The [project template](getting-started.md#build-the-python-package)
+connects all three.
+
+## Names and project layout
+
+The package name used by `pip`, the import name and the native library
+filename can differ. The tutorial uses these settings.
+
+| Name | Source | Example |
+| --- | --- | --- |
+| Python distribution | `[project].name` in `pyproject.toml` | `example-lib` |
+| Python import | `[tool.sharpbind].module` in `pyproject.toml` | `example_lib` |
+| Native library | Bridge `AssemblyName` plus the platform extension | `ExampleNative.dll` on Windows |
+| Managed input | `SharpBindInputProject` and its matching `ProjectReference` | `../../Example/Example.csproj` relative to `python/native/` |
+
+The template derives the distribution name by replacing underscores in the
+module name with hyphens. The module must be a single ASCII Python identifier,
+and may start with an underscore. Use a native assembly name beginning with
+an ASCII letter and containing only letters, digits and underscores. The
+managed assembly's simple name and exported names determine native entry
+point identities. Changing the distribution name alone leaves them unchanged.
+
+Keep handwritten Python code in `src/<module>/` under the Python project.
+The package must contain `__init__.py`. The template re-exports generated
+classes there, so you can add convenience functions alongside them.
+The build reserves `_bindings.py`, `_bindings.pyi`, `py.typed`, `_native/`
+and `_sharpbind/`. It rejects stale copies of these in the source package.
+
+## Wheel builds
+
+Run the bridge project's `SharpBindPackage` target from the directory
+containing the tutorial's `python/` project. This command uses release
+packaging, including platform repair where applicable.
+
+```shell
+python -m pip install "hatchling>=1.27,<2" "twine>=6" "setuptools>=77"
+dotnet msbuild python/native/ExampleNative.csproj -restore -t:SharpBindPackage -p:Configuration=Release
+```
+
+Build each wheel on its target OS and architecture with a conventional
+64-bit CPython interpreter, development headers, a C compiler and .NET
+Native AOT tools. SharpBind uses the CPython 3.11 Stable ABI
+(`cp311-abi3`). Free-threaded
+interpreters are unsupported. Any explicit `RuntimeIdentifier` must match
+the Python build host.
+
+| Release host | Runtime identifier | Extra release prerequisites |
+| --- | --- | --- |
+| Windows x64 | `win-x64` | None |
+| Linux x64, glibc 2.28+ | `linux-x64` | `manylinux_2_28` environment, `auditwheel>=6`, `patchelf>=0.14` |
+| Apple Silicon, macOS 14+ | `osx-arm64` | `delocate>=0.12` |
+
+The target publishes the native library into fresh staging, compiles the
+private CPython adapter with Setuptools and builds the wheel with Hatchling.
+It checks native architecture and validates wheel metadata with
+`twine check --strict` before placing the wheel in the output directory.
+Use `-p:SharpBindLocalWheel=true` to skip platform repair during development.
+`Configuration=Release` controls the .NET build independently of that switch.
+
+The NuGet package supplies SharpBind's build helpers. Installing NumPy is
+unnecessary for packaging. For a vector or tensor API, the packager adds
+`numpy>=1.26` unless the project already declares an unconditional NumPy
+dependency. Scalar and collection APIs alone add no NumPy requirement.
+
+Use MSBuild to create wheels. Direct `python -m build`, editable installs
+and source distributions are unsupported.
+
+## MSBuild properties
+
+Set project properties in the project that performs the relevant build.
+The packaging target starts a separate native publish with fresh output
+paths. Put persistent generator settings such as strict documentation in
+the bridge project so the inner publish also sees them.
+
+### Packaging and native generation
+
+| Property | Meaning and default |
+| --- | --- |
+| `SharpBindInputProject` | Managed project to inspect. Supply a matching `ProjectReference` that resolves to one built assembly. |
+| `SharpBindPythonProject` | Directory containing `pyproject.toml`. Defaults to the bridge project's parent. |
+| `SharpBindPythonExecutable` | Interpreter with the required build tools. Defaults to `python` on `PATH`. Use an absolute path to select a virtual environment. |
+| `SharpBindWheelOutput` | Destination for the validated wheel. Defaults to `dist/` in the Python project. |
+| `SharpBindLocalWheel` | Skip platform repair when `true`. Defaults to `false`. |
+| `SharpBindPythonModuleName` | Overrides `[tool.sharpbind].module` for packaging. Must match the module directory under `src/`. |
+| `SharpBindNativeOutput` | Directory for generated C#, C header and schema. Defaults under the bridge's `obj/SharpBind/` for direct builds. Packaging uses temporary staging. |
+| `SharpBindStrictDocumentation` | When `true`, reject missing summaries and parameter descriptions. Defaults to non-strict checks. |
+| `SharpBindGeneratorPath` | Override the generator DLL supplied by NuGet, typically for source development. |
+
+Relative project and output paths in the bridge are resolved from its project
+directory. The template pins the SharpBind NuGet version. When upgrading,
+keep the library and bridge references aligned.
+
+### Generating wrappers during a managed build
+
+Set the module name on the **managed library** to inspect generated Python
+signatures during an ordinary `dotnet build`. This step produces wrappers
+and typing files. A usable wheel still requires native publication and
+the bundled private support.
 
 ```xml
 <PropertyGroup>
@@ -11,81 +110,30 @@ Outputs default to `artifacts/sharpbind/<configuration>/<framework>/python/<modu
 </PropertyGroup>
 ```
 
-```toml
-[tool.sharpbind]
-module = "example_lib"
-```
-
-Run the bridge's `SharpBindPackage` MSBuild target to produce the wheel.
-Distribution name comes from `[project].name`, import name from `module`, and
-native filename from the binding `AssemblyName`. Native export names incorporate
-the input managed assembly simple name.
-
-| Property | Purpose |
+| Property | Meaning and default |
 | --- | --- |
-| SharpBindInputProject | Managed project to discover; add a matching ProjectReference |
-| SharpBindStrictDocumentation | Reject missing XML summaries/parameter docs |
-| SharpBindNativeOutput | Generated C#, header and schema directory |
-| SharpBindPythonModuleName | Top-level ASCII import name |
-| SharpBindPythonPackageOutput | Generated package staging directory |
-| SharpBindPythonOutput | Root for the default Python output directory |
-| SharpBindGeneratePython | Enable or disable generation after a managed build |
-| SharpBindNativeLibraryName | Expected bridge filename for managed-build wrappers; defaults to AssemblyName + Native |
-| SharpBindGeneratorPath | Contributor generator override |
-| SharpBindPythonProject | Python project directory containing pyproject.toml; defaults to the bridge's parent |
-| SharpBindPythonExecutable | Python executable path; defaults to python on PATH |
-| SharpBindWheelOutput | Wheel output directory; defaults to the Python project's dist directory |
-| SharpBindLocalWheel | Set true to skip release platform repair; architecture and metadata validation still run |
-
-Setting the module name supplies a default package output; override it when needed.
-Selection is exclusively through attributes; there is no external JSON binding configuration.
-
-## Wheel builds
-
-See [Getting started](getting-started.md#build-the-python-package) for build and install commands.
-The packaging target uses the requested Configuration and validates that the RID
-matches the Python build host. Paths in MSBuild properties are relative to the
-bridge project. Its helpers ship in NuGet and use the selected Python environment;
-install `hatchling`, `twine`, and `setuptools`, plus the platform repair tools below for releases. 
-Hatchling assembles the wheel. Setuptools compiles the private CPython adapter and manages compiler discovery.
-These are author build tools and are not consumer dependencies.
-Building the adapter also requires the interpreter's development headers and a C compiler.
-
-Build each wheel on its target OS and architecture using conventional 64-bit CPython 3.11–3.14.
-For Linux releases, use a `manylinux_2_28` build environment.
-
-| Release platform | Additional Python prerequisites |
-| --- | --- |
-| Windows x64 | None |
-| Linux x64, glibc 2.28+ | `auditwheel>=6`, `patchelf>=0.14` |
-| Apple Silicon, macOS 14+ | `delocate>=0.12` |
-
-Pass `-p:SharpBindLocalWheel=true` to skip platform repair for local development.
-Build generated binding projects through MSBuild; direct `python -m build`, editable
-installs and source distributions are unsupported.
-
-Packaging does not require an installed SharpBind Python package or NumPy.
-The NuGet package supplies all private support sources; each wheel bundles its
-own Python support and compiled adapter. Numerical APIs automatically declare
-`numpy>=1.26` as a normal dependency. Scalar-only APIs have no NumPy dependency.
-Consumer wheels use the CPython 3.11 Stable ABI (`cp311-abi3`) and are tested on
-the supported Python versions. Arrays returned from managed tensor methods are
-ordinary NumPy arrays with private owners retaining their native allocations.
+| `SharpBindGeneratePython` | Generate after a managed build. Enabled by default when a module name is set. |
+| `SharpBindPythonOutput` | Root directory, defaulting to `artifacts/sharpbind/<configuration>/<framework>` under the managed project |
+| `SharpBindPythonPackageOutput` | Package directory, defaulting to `<SharpBindPythonOutput>/python/<module>` |
+| `SharpBindNativeLibraryName` | Native library name expected by these wrappers. Defaults to the managed `AssemblyName` followed by `Native`. |
 
 ## Native compilation
 
-The bridge requires .NET 9.0 or higher with Native AOT.
-The scaffold derives its target framework from the selected.
-By default, `dotnet` selects the highest installed SDK; a `global.json` can pin it to an older version.
-To pin the native framework, replace the scaffold's `TargetFramework` expression with a specific value such as `net9.0`.
-Its input framework is selected by normal SDK project-reference resolution.
-The NuGet targets supply unsafe compilation, shared-library output, marshalling,
-and optimization defaults; the bridge project keeps its framework and AOT settings.
-Explicit `SharpBindNativeDependency` items
-stage extra shared libraries, whose format/architecture is validated.
+The bridge targets .NET 9 or later. The template derives its target framework
+from the selected SDK's major version. A `global.json` can select the SDK,
+or you can replace the bridge's `TargetFramework` expression with a compatible
+target such as `net10.0`. Normal project-reference resolution chooses the
+managed input framework, which can be older than the bridge's.
 
-Globalization remains the application's choice. Linux applications may need ICU;
-include required native dependencies or deliberately choose invariant globalization.
-RequiresDynamicCode declarations are rejected, and the scaffold treats Native AOT
-warnings as errors. Authors must validate application-specific reflection, trimming
-and dependency requirements.
+The bridge enables self-contained Native AOT publication. SharpBind's targets
+configure shared-library output, unsafe compilation, disabled runtime
+marshalling and optimization defaults. The default configuration treats
+Native AOT compiler warnings as errors. Check trimming, reflection and
+application-specific dependencies before releasing a wheel.
+
+Declare each additional native library as a `SharpBindNativeDependency`
+item in the bridge project. Filenames must be distinct, including the
+bridge itself. The build validates the library format and architecture.
+Globalization is an application decision. Linux applications that rely on
+ICU must arrange for it to be available, or choose invariant globalization
+if that meets their requirements.

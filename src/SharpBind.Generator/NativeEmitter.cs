@@ -4,6 +4,7 @@ namespace SharpBind.Generator;
 internal class NativeEmitter(ExportClass[] classes)
 {
     private readonly CodeBuilder code = new(CodeRules.CSharp);
+    private readonly Dictionary<BindingType, string> collectionCodecs = new();
     private int exportIndex;
     private bool emitted;
 
@@ -25,6 +26,7 @@ internal class NativeEmitter(ExportClass[] classes)
             code.Line("private static readonly ObjectHandles ObjectHandles = new();");
             code.Line("private static readonly NativeErrors NativeErrors = new();");
             code.Line("private static readonly CopiedValues CopiedValues = new();");
+            EmitCollectionCodecs();
             code.Lines(GenerationFiles.ReadTemplate("SupportExports.cs.txt"));
             code.BlankLine();
             foreach (var cls in classes)
@@ -85,6 +87,10 @@ internal class NativeEmitter(ExportClass[] classes)
                 code.Line($"using var output = {call};");
                 code.Line("*result = TensorInterop.Detach(output);");
             }
+            else if (result.IsCollection)
+            {
+                code.Line($"CopiedValues.WriteCollection({call}, result, resultLength, {collectionCodecs[result]});");
+            }
             else if (result.IsBuffer)
             {
                 string writer = result.Kind == LogicalTypeKind.String ? "WriteString" : "WriteArray";
@@ -140,7 +146,7 @@ internal class NativeEmitter(ExportClass[] classes)
 
     private static string Attribute(string entry) => $"[UnmanagedCallersOnly(EntryPoint = \"{entry}\", CallConvs = [typeof(CallConvCdecl)])]";
 
-    private static string Invocation(ExportMethod method, string type)
+    private string Invocation(ExportMethod method, string type)
     {
         string target = method.IsStatic ? type : "instance.Value";
         string call = method.IsConstructor ? $"new {type}" : $"{target}.@{method.ManagedName}";
@@ -149,7 +155,7 @@ internal class NativeEmitter(ExportClass[] classes)
         return call;
     }
 
-    private static string ReadArgument(ExportArgument a)
+    private string ReadArgument(ExportArgument a)
     {
         string nullable = a.Type.Logical.Nullable ? "true" : "false";
         return a.Type.Kind switch
@@ -157,10 +163,60 @@ internal class NativeEmitter(ExportClass[] classes)
             LogicalTypeKind.Scalar => a.Type.Logical.Element == LogicalElement.Bool ? $"CopiedValues.ReadBool({a.NativeName})" : a.NativeName,
             LogicalTypeKind.String => $"CopiedValues.ReadString({a.NativeName}, {a.NativeName}Length, {nullable})!",
             LogicalTypeKind.Array => $"CopiedValues.ReadArray({a.NativeName}, {a.NativeName}Length, {nullable})!",
+            _ when a.Type.IsCollection =>
+                $"CopiedValues.ReadCollection({a.NativeName}, {a.NativeName}Length, {collectionCodecs[a.Type]})",
             LogicalTypeKind.Tensor when a.Type.IsTensorOwner => $"{a.NativeName}Tensor",
             LogicalTypeKind.Tensor when a.Type.Logical.Access == TensorAccess.Writable => $"TensorInterop.WritableView<{a.Type.NativeTypeName}>({a.NativeName})",
             LogicalTypeKind.Tensor => $"TensorInterop.ReadOnlyView<{a.Type.NativeTypeName}>({a.NativeName})",
             _ => throw new InvalidOperationException()
         };
+    }
+
+    private void EmitCollectionCodecs()
+    {
+        var types = classes.SelectMany(cls => cls.Methods)
+            .SelectMany(method => method.Arguments.Select(a => a.Type).Append(method.Result))
+            .Where(type => type.IsCollection);
+
+        foreach (var type in types)
+        {
+            string name = "CollectionCodec" + collectionCodecs.Count;
+            if (collectionCodecs.TryAdd(type, name))
+                code.Line($"private static readonly CopiedValueCodec<{type.AnnotatedTypeName}> {name} = {ValueCodec(type)};");
+        }
+    }
+
+    private static string ValueCodec(BindingType type)
+    {
+        string nullable = type.Logical.Nullable ? "true" : "false";
+        string codec = type.Kind switch
+        {
+            LogicalTypeKind.Scalar => $"CollectionCodecs.Scalar<{type.ManagedTypeName}>()",
+            LogicalTypeKind.String => $"CollectionCodecs.String({nullable})",
+            _ when type.IsCollection => CollectionCodec(type, nullable),
+            _ => throw new InvalidOperationException()
+        };
+        return type.Logical.Nullable ? $"CollectionCodecs.Nullable({codec})" : codec;
+    }
+
+    private static string CollectionCodec(BindingType type, string nullable)
+    {
+        var item = type.Item!;
+        string managed = type.ManagedTypeName;
+        string construct = type.Construction switch
+        {
+            CollectionConstruction.ReuseItems => "items",
+            CollectionConstruction.FromItems => $"new {managed}(items)",
+            CollectionConstruction.HashSet => $"new global::System.Collections.Generic.HashSet<{item.AnnotatedTypeName}>(items)",
+            CollectionConstruction.Stack => $"new {managed}(global::System.Linq.Enumerable.Reverse(items))",
+            _ => throw new InvalidOperationException()
+        };
+
+        if (type.Key is { } key)
+            return $"CollectionCodecs.Dictionary<{managed}, {key.ManagedTypeName}, {item.AnnotatedTypeName}>" +
+                $"({ValueCodec(key)}, {ValueCodec(item)}, static items => {construct}, {nullable})";
+
+        return $"CollectionCodecs.Sequence<{managed}, {item.AnnotatedTypeName}>" +
+            $"({ValueCodec(item)}, static items => {construct}, {nullable})";
     }
 }

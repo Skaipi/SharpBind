@@ -13,7 +13,10 @@ internal enum PythonOutputKind
 internal class PythonEmitter(ExportClass[] classes, string schema, string module, PythonOutputKind outputKind)
 {
     private readonly CodeBuilder code = new(CodeRules.Python);
-    private readonly HashSet<string> shadowedNames = classes.Select(cls => cls.Name).ToHashSet(StringComparer.Ordinal);
+    // Stub annotations can resolve names in the class body as well as the module.
+    private readonly HashSet<string> shadowedNames = classes
+        .SelectMany(cls => cls.Methods.Select(method => method.Name).Append(cls.Name))
+        .ToHashSet(StringComparer.Ordinal);
     private bool emitted;
 
     private bool IsStub => outputKind == PythonOutputKind.Stub;
@@ -26,7 +29,7 @@ internal class PythonEmitter(ExportClass[] classes, string schema, string module
     /// <summary>
     /// Matches built-in type names ensuring the type name is matched as a whole word.
     /// </summary>
-    private static readonly Regex BuiltinTypeRegex = new(@"\b(int|float|bool|str)\b");
+    private static readonly Regex BuiltinTypeRegex = new(@"\b(int|float|bool|str|list|dict|set)\b");
 
     internal static string Literal(object? value)
     {
@@ -44,7 +47,7 @@ internal class PythonEmitter(ExportClass[] classes, string schema, string module
     /// <summary>
     /// Generates Python wrappers or type stubs for the exported classes.
     /// Qualifies built-in types in annotations (for example, <c>_builtins.int</c>)
-    /// when an exported class has the same name.
+    /// when an exported class or method has the same name.
     /// </summary>
     internal string Emit()
     {
@@ -67,6 +70,8 @@ internal class PythonEmitter(ExportClass[] classes, string schema, string module
         code.Line("from __future__ import annotations");
         if (!IsStub) code.Line("from . import _sharpbind as _sb");
         code.Line("import builtins as _builtins");
+        if (classes.SelectMany(cls => cls.Methods).Any(method => method.Arguments.Any(a => a.Type.IsCollection)))
+            code.Line("import collections.abc as _abc");
         if (classes.SelectMany(cls => cls.Methods).Any(method =>
             method.Result?.Kind is LogicalTypeKind.Array or LogicalTypeKind.Tensor ||
             method.Arguments.Any(argument => argument.Type.Kind is LogicalTypeKind.Array or LogicalTypeKind.Tensor)))

@@ -1,14 +1,19 @@
-# Common runtime
+# SharpBind's private Python runtime
 
-This is SharpBind's interoperability layer: the shared ABI, ownership rules, type conversions, and error translation that connect generated native exports with Python calls.
+Each generated wheel contains a private `<module>._sharpbind` package. The
+generated wrappers provide the public API. The private runtime uses their
+embedded schema to convert arguments, load the matching native library,
+translate failures and manage the lifetimes of results and instances.
 
-- `native/` contains the C ABI declarations and CPython buffer/lease adapter.
-- `src/sharpbind_runtime/` contains Python ABI layouts, argument/result handling, native-library loading, error translation, and managed-object lifetime support.
+The Python implementation in `src/sharpbind_runtime` handles ordinary calls
+through ctypes. The C adapter in `native` connects Python buffers and DLPack
+producers to the tensor ABI. These components share record layouts and
+ownership rules with `SharpBind.Interop` in the managed library.
 
-The corresponding managed declarations live in `src/SharpBind/Interop` at the repository root.
-See [ABI maintenance](../../docs/abi-maintenance.md) for the contracts that must agree across C, C#, and Python.
+SharpBind ships these sources in NuGet. The helpers in
+`build/python/sharpbind_pack` compile the adapter and bundle the runtime at
+wheel build time. There is no separate runtime distribution to install.
 
-`build/python/sharpbind_pack` handles build and packaging orchestration.
-NuGet ships these common-runtime sources in this same layout; the packager compiles the adapter and bundles the implementation as `<consumer_package>._sharpbind`.
-The source layer is not a separately installed Python distribution.
-Consumers install their chosen package and use its public API and ordinary NumPy arrays.
+See [architecture](../../docs/architecture.md) for the division of
+responsibilities and [ABI maintenance](../../docs/abi-maintenance.md) before
+changing representations or release rules.

@@ -2,15 +2,21 @@ using System.Text.Json.Serialization;
 
 namespace SharpBind.Generator;
 
-/// <summary>Record describing how given type should be handled.</summary>
-internal record LogicalType(LogicalTypeKind Kind, LogicalElement Element, bool Nullable, TensorAccess Access = TensorAccess.ReadOnly, TensorLifetime Lifetime = TensorLifetime.Borrowed);
+/// <summary>The value contract, independent of how each language represents it.</summary>
+internal record LogicalType(LogicalTypeKind Kind,
+    LogicalElement Element,
+    bool Nullable,
+    TensorAccess Access = TensorAccess.ReadOnly,
+    TensorLifetime Lifetime = TensorLifetime.Borrowed,
+    LogicalType? Item = null,
+    LogicalType? Key = null);
 
 internal enum TensorAccess { ReadOnly, Writable }
 internal enum TensorLifetime { Borrowed, Retainable }
 
 // BindingJson writes these as snake_case strings. Explicit names preserve the
 // existing wire spelling where it differs from the naming policy.
-internal enum LogicalTypeKind { Void, Scalar, String, Array, Tensor, Handle }
+internal enum LogicalTypeKind { Void, Scalar, String, Array, Tensor, Handle, List, Dictionary, Set }
 
 internal enum LogicalElement
 {

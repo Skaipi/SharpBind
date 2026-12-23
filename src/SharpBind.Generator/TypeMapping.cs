@@ -1,39 +1,116 @@
+using System.Reflection;
+
 namespace SharpBind.Generator;
 
-/// <summary>
-/// Maps managed types to their logical and native representations.
-/// </summary>
+/// <summary>Maps managed types to their logical and native representations.</summary>
 internal static class TypeMapping
 {
     private const string ReadOnlyTensorViewName = "SharpBind.ReadOnlyTensorView`1";
     private const string TensorViewName = "SharpBind.TensorView`1";
     private const string TensorName = "SharpBind.Tensor`1";
 
-    private static readonly BindingType VoidType = CreateVoidType();
-    private static readonly BindingType StringType = CreateStringType();
+    private static readonly BindingType VoidType = new(LogicalTypeKind.Void, LogicalElement.Void,
+        new NativeRepresentation("void", "void", "void", "void", "void"));
 
-    /// <summary>
-    /// Maps a managed parameter or return type to its binding representation.
-    /// </summary>
-    public static BindingType Map(Type type, bool isResult)
+    private static readonly NativeRepresentation Bytes = new("byte", "byte", "uint8_t", "c_uint8", "uint8");
+    private static readonly BindingType StringType = new(LogicalTypeKind.String, LogicalElement.Utf8,
+        Bytes with { Managed = "string" });
+    private static readonly BindingType NullableStringType = new(LogicalTypeKind.String, LogicalElement.Utf8,
+        StringType.Representation, nullable: true);
+
+    public static BindingType Map(Type type, bool isResult) => Map(type, isResult, null);
+
+    public static BindingType Map(NullabilityInfo info, bool isResult) => Map(info.Type, isResult, info);
+
+    private static NullabilityState Nullability(NullabilityInfo? info, bool isResult)
     {
+        if (info is null) return NullabilityState.NotNull;
+        return isResult ? info.ReadState : info.WriteState;
+    }
+
+    private static BindingType Map(Type type, bool isResult, NullabilityInfo? info)
+    {
+        var state = Nullability(info, isResult);
+        bool nullable = !type.IsValueType && state != NullabilityState.NotNull;
+
         if (type.IsGenericType)
         {
             var definition = type.GetGenericTypeDefinition().FullName;
-
             if (definition is ReadOnlyTensorViewName or TensorViewName or TensorName)
+            {
+                if (state == NullabilityState.Nullable)
+                    throw new NotSupportedException("Tensor owners must be non-null.");
                 return MapTensor(type, definition, isResult);
+            }
+
+            if (CollectionType(definition) is { } collection)
+                return MapCollection(type, collection.Kind, collection.Construction, nullable, isResult, info);
         }
 
-        if (type == typeof(void))
-            return VoidType;
+        if (type == typeof(void)) return VoidType;
+        if (type == typeof(string)) return nullable ? NullableStringType : StringType;
 
-        if (type == typeof(string))
-            return StringType;
+        return type.IsArray ? MapArray(type, nullable) : MapPrimitive(type);
+    }
 
-        return type.IsArray
-            ? MapArray(type)
-            : MapPrimitive(type);
+    // One declaration determines both the logical container and its managed construction.
+    private static (LogicalTypeKind Kind, CollectionConstruction Construction)? CollectionType(string? definition) =>
+        definition switch
+        {
+            "System.Collections.Generic.List`1" or
+            "System.Collections.Generic.IList`1" or
+            "System.Collections.Generic.IReadOnlyList`1" or
+            "System.Collections.Generic.ICollection`1" or
+            "System.Collections.Generic.IReadOnlyCollection`1" or
+            "System.Collections.Generic.IEnumerable`1" => (LogicalTypeKind.List, CollectionConstruction.ReuseItems),
+
+            "System.Collections.Generic.Queue`1" or
+            "System.Collections.Generic.LinkedList`1" or
+            "System.Collections.ObjectModel.Collection`1" or
+            "System.Collections.ObjectModel.ReadOnlyCollection`1" => (LogicalTypeKind.List, CollectionConstruction.FromItems),
+
+            "System.Collections.Generic.Stack`1" => (LogicalTypeKind.List, CollectionConstruction.Stack),
+
+            "System.Collections.Generic.HashSet`1" or
+            "System.Collections.Generic.SortedSet`1" => (LogicalTypeKind.Set, CollectionConstruction.FromItems),
+
+            "System.Collections.Generic.ISet`1" or
+            "System.Collections.Generic.IReadOnlySet`1" => (LogicalTypeKind.Set, CollectionConstruction.HashSet),
+
+            "System.Collections.Generic.Dictionary`2" or
+            "System.Collections.Generic.IDictionary`2" or
+            "System.Collections.Generic.IReadOnlyDictionary`2" => (LogicalTypeKind.Dictionary, CollectionConstruction.ReuseItems),
+
+            "System.Collections.Generic.SortedDictionary`2" or
+            "System.Collections.Generic.SortedList`2" or
+            "System.Collections.ObjectModel.ReadOnlyDictionary`2" => (LogicalTypeKind.Dictionary, CollectionConstruction.FromItems),
+            _ => null
+        };
+
+    private static BindingType MapCollection(Type type, LogicalTypeKind kind, CollectionConstruction construction,
+        bool nullable, bool isResult, NullabilityInfo? info)
+    {
+        var arguments = type.GetGenericArguments();
+        var item = Map(arguments[^1], isResult, info?.GenericTypeArguments[^1]);
+        if (item.Kind is not (LogicalTypeKind.Scalar or LogicalTypeKind.String) && !item.IsCollection)
+            throw new NotSupportedException("Collection elements must be scalars, strings or supported collections.");
+
+        BindingType? key = null;
+        if (kind == LogicalTypeKind.Dictionary)
+        {
+            if (Nullability(info?.GenericTypeArguments[0], isResult) == NullabilityState.Nullable)
+                throw new NotSupportedException("Dictionary keys must be non-null.");
+            // Oblivious metadata still requires a non-null key.
+            key = Map(arguments[0], isResult);
+        }
+
+        var hashable = kind == LogicalTypeKind.Set ? item : key;
+        if (hashable is not null && hashable.Kind is not (LogicalTypeKind.Scalar or LogicalTypeKind.String))
+            throw new NotSupportedException("Dictionary keys and set elements must be scalars or strings so Python can hash them.");
+
+        string[] names = key is null ? [item.AnnotatedTypeName] : [key.ManagedTypeName, item.AnnotatedTypeName];
+        var representation = Bytes with { Managed = CSharpTypeNames.Format(type, names) };
+        return new BindingType(kind, nullable, representation, construction, item, key);
     }
 
     private static BindingType MapTensor(Type type, string definition, bool isResult)
@@ -57,22 +134,12 @@ internal static class TypeMapping
             ? TensorLifetime.Retainable
             : TensorLifetime.Borrowed;
 
-        return element with
-        {
-            Logical = element.Logical with
-            {
-                Kind = LogicalTypeKind.Tensor,
-                Access = access,
-                Lifetime = lifetime
-            },
-            Representation = element.Representation with
-            {
-                Managed = CSharpTypeNames.Format(type)
-            }
-        };
+        var representation = element.Representation with { Managed = CSharpTypeNames.Format(type) };
+        return new BindingType(LogicalTypeKind.Tensor, element.Logical.Element, representation,
+            access: access, lifetime: lifetime);
     }
 
-    private static BindingType MapArray(Type type)
+    private static BindingType MapArray(Type type, bool nullable)
     {
         var elementType = type.GetElementType()!;
 
@@ -86,17 +153,8 @@ internal static class TypeMapping
         var element = Map(elementType, isResult: false);
         EnsureNumericScalar(element, "Array elements");
 
-        return element with
-        {
-            Logical = element.Logical with
-            {
-                Kind = LogicalTypeKind.Array
-            },
-            Representation = element.Representation with
-            {
-                Managed = CSharpTypeNames.Format(type)
-            }
-        };
+        var representation = element.Representation with { Managed = CSharpTypeNames.Format(type) };
+        return new BindingType(LogicalTypeKind.Array, element.Logical.Element, representation, nullable);
     }
 
     // Match by full name to support isolated assembly load contexts.
@@ -208,49 +266,8 @@ internal static class TypeMapping
         };
     }
 
-    private static BindingType CreateVoidType()
-    {
-        var logical = new LogicalType(
-            Kind: LogicalTypeKind.Void,
-            Element: LogicalElement.Void,
-            Nullable: false);
-
-        var representation = new NativeRepresentation(
-            Managed: "void",
-            Native: "void",
-            C: "void",
-            Ctypes: "void",
-            Dtype: "void");
-
-        return new BindingType(logical, representation);
-    }
-
-    private static BindingType CreateStringType()
-    {
-        var logical = new LogicalType(
-            Kind: LogicalTypeKind.String,
-            Element: LogicalElement.Utf8,
-            Nullable: false);
-
-        var representation = new NativeRepresentation(
-            Managed: "string",
-            Native: "byte",
-            C: "uint8_t",
-            Ctypes: "c_uint8",
-            Dtype: "uint8");
-
-        return new BindingType(logical, representation);
-    }
-
-    private static BindingType Scalar(LogicalElement element, NativeRepresentation representation)
-    {
-        var logical = new LogicalType(
-            Kind: LogicalTypeKind.Scalar,
-            Element: element,
-            Nullable: false);
-
-        return new BindingType(logical, representation);
-    }
+    private static BindingType Scalar(LogicalElement element, NativeRepresentation representation) =>
+        new(LogicalTypeKind.Scalar, element, representation);
 
     private static void EnsureNumericScalar(BindingType type, string description)
     {

@@ -1,24 +1,30 @@
 - name: Overview
   href: index.md
-- name: Getting started
+- name: Build your first wheel
   href: getting-started.md
 - name: Guides
   items:
-    - name: Exporting APIs
+    - name: Design an API for Python
       href: exporting-apis.md
+    - name: Tensor ownership in C#
+      href: tensors.md
     - name: Using generated Python APIs
       href: python-runtime.md
 - name: Reference
   items:
     - name: PythonExportAttribute
       href: reference/python-export-attribute.md
-    - name: Supported types and limitations
+    - name: Supported types
       href: supported-types.md
     - name: Configuration and build integration
       href: configuration.md
 - name: Contributing
   items:
-    - name: Code organization and checks
+    - name: Architecture
+      href: architecture.md
+    - name: Build and test SharpBind
       href: contributing.md
     - name: ABI maintenance
       href: abi-maintenance.md
+    - name: Collection codecs
+      href: collection-codecs.md

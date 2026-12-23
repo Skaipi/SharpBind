@@ -61,6 +61,9 @@ def test_scalar_package(root, wheel):
         "import importlib.util; import sys; "
         "from sharpbind_scalar import ScalarApi; "
         "assert ScalarApi.echo(42) == 42; "
+        "assert ScalarApi.list([1, 2]) == [1, 2]; "
+        'assert ScalarApi.dictionary({"a": True}) == {"a": True}; '
+        "assert ScalarApi.set({1.25, 2.5}) == {1.25, 2.5}; "
         'assert importlib.util.find_spec("numpy") is None; '
         'assert importlib.util.find_spec("sharpbind_runtime") is None; '
         'assert "sharpbind_scalar._sharpbind._buffer" not in sys.modules',

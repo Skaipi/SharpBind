@@ -82,7 +82,7 @@ def _argument_types(method):
             types.append(ct.c_void_p)
         elif spec["kind"] == "scalar":
             types.append(_element(spec))
-        elif spec["kind"] in ("array", "string"):
+        elif spec["kind"] in ("array", "string", "list", "dictionary", "set"):
             types.extend([ct.POINTER(_element(spec)), ct.c_int64])
         else:
             raise ValueError(f"Unsupported argument kind: {spec['kind']}")
@@ -94,7 +94,7 @@ def _argument_types(method):
             types.append(ct.c_void_p)
         elif result["kind"] in ("scalar", "handle"):
             types.append(ct.POINTER(_element(result)))
-        elif result["kind"] in ("array", "string"):
+        elif result["kind"] in ("array", "string", "list", "dictionary", "set"):
             types.append(ct.POINTER(ct.POINTER(_element(result))))
             types.append(ct.POINTER(ct.c_int64))
         else:
