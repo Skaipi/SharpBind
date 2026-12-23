@@ -1,147 +1,125 @@
-# Understanding collection codecs
+# Collection codecs
 
-For an application export, declare the collection you want and annotate the method:
+SharpBind passes collections by value. Each side owns its own objects, so
+even a method that returns its argument produces a new Python container.
+One byte buffer and its length describe the entire collection, including
+any nested values.
 
-```csharp
-using SharpBind;
+A **codec** defines how to encode and decode a value in that buffer. SharpBind
+derives the codecs from the exported signature. Application authors only need
+to [choose a supported collection type](supported-types.md#collections).
 
-public static class Numbers
-{
-    [PythonExport]
-    public static List<int> Echo(List<int> values) => values;
-}
+## One type description, two uses
+
+Two C# declarations can have the same Python interface and require different
+managed objects. For example, `IReadOnlySet<int>` and `SortedSet<int>` both
+accept an iterable of integers and produce a Python `set`. On input, SharpBind
+constructs a `HashSet<int>` for the interface and a `SortedSet<int>` for the
+concrete declaration.
+
+The generator represents the shared contract as a tree of **logical types**.
+Each container describes its kind, its item type and, for a dictionary, its key
+type. Nullability belongs to each node. A **binding type** adds the native
+representation and the rule for constructing the declared C# type.
+
+Python interprets the buffer using the type descriptions in the wrapper's
+schema. The native export uses the same tree to compose a `CopiedValueCodec<T>`
+for the declared type. A sequence needs an item codec, and a dictionary needs
+both key and value codecs. The generator supplies concrete generic arguments
+at build time so Native AOT can compile these combinations without runtime
+type discovery. Calls reuse the codecs but have independent read positions
+and output buffers.
+
+## How nested values stay distinct
+
+Consider `Dictionary<string, List<int>?>?`. Each branch of the type tree
+describes the values allowed at that position.
+
+```mermaid
+flowchart TD
+    dictionary["Nullable dictionary"] -->|key| keyType["Non-null string"]
+    dictionary -->|value| sequence["Nullable list"]
+    sequence -->|item| integer["32-bit signed integer"]
 ```
 
-The generator builds the codecs automatically. You normally work with the C# collection
-and its Python equivalent. The types in `SharpBind.Interop` exist so generated native
-exports, which compile in another assembly, can call the shared implementation.
+The dictionary can be absent, and each key can independently map to an
+absent list. Python can therefore distinguish all four of these cases.
 
-## How the generator describes a collection
-
-`SortedSet<int>` and `IReadOnlySet<int>` share a `LogicalType`. Both describe a set
-of integers. Their `BindingType` records how to pass the bytes across the native
-boundary and how to construct the declared managed type. For example, the generator
-constructs a `SortedSet<int>` for the first parameter and a `HashSet<int>` for the second.
-
-`TypeMapping` maps each item and key once. The collection binding uses those same
-children's logical types to describe its contents. Python annotations can then use
-the logical type alone, while the native emitter has the construction details.
-
-## What a codec describes
-
-A `CopiedValueCodec<T>` describes how one value of `T` is encoded and decoded.
-Container codecs compose other codecs: a list has an item codec; a dictionary has
-a key codec and a value codec. The generator creates this composition once as a
-static field. Calls reuse it, with a separate reader or writer for each invocation.
-
-For example, the generated machinery for a list of integers is equivalent to:
-
-```csharp
-using SharpBind.Interop;
-
-var integerCodec = CollectionCodecs.Scalar<int>();
-var listCodec = CollectionCodecs.Sequence<List<int>, int>(
-    item: integerCodec,
-    construct: static items => items,
-    nullable: false);
-```
-
-The three arguments answer three questions:
-
-- How is each item encoded? As a fixed-width integer.
-- What managed container should decoding return? The decoded list itself.
-- Is a null container permitted? No.
-
-The construction callback supplies the container type without runtime reflection.
-For a `HashSet<int>`, the item codec is identical and the callback constructs
-`new HashSet<int>(items)`. The list callback returns `items` directly to avoid copying
-the final decoded list into another list.
-
-A dictionary can use that list codec as its value codec:
-
-```csharp
-var dictionaryCodec = CollectionCodecs.Dictionary<
-    Dictionary<string, List<int>>, string, List<int>>(
-        key: CollectionCodecs.String(nullable: false),
-        value: listCodec,
-        construct: static entries => entries,
-        nullable: false);
-```
-
-This describes the entire nested type through composition. The schema supplies
-the same type information to Python, so individual items need no type tags.
-
-## Where the implementation lives
-
-Paths below are relative to `src/SharpBind/Interop`.
-
-| File | Responsibility |
+| Python value | Meaning |
 | --- | --- |
-| `CollectionCodecs.cs` | Small factories that compose codecs for generated exports |
-| `CopiedValueCodec.cs` | Shared contract and default item operations |
-| `CollectionReader.cs` | Bounds checks and a cursor over input bytes |
-| `Collections/CollectionWriterExtensions.cs` | Count headers and null markers |
-| `Collections/ScalarCodec.cs` | Fixed-width primitives and optimized block copies |
-| `Collections/StringCodec.cs` | Strict UTF-8 strings |
-| `Collections/SequenceCodec.cs` | Counts, items and construction of sequence containers |
-| `Collections/DictionaryCodec.cs` | Key/value columns and dictionary construction |
-| `CopiedValues.cs` | Call boundary, native result allocation and buffer release |
+| `None` | No dictionary |
+| `{}` | A dictionary with no entries |
+| `{"east": None}` | One entry with no list |
+| `{"east": []}` | One entry with an empty list |
 
-`CollectionCodecs.cs` is the entry point for reading the design. Follow a factory
-to its implementation when you need to understand one encoding rule.
+The schema supplies the element types, so individual items need no type tags.
+A container supplies the count for its whole block of items. A nested container
+has its own count, and a string has a byte length. Each codec must consume
+exactly its value so the enclosing codec can find the next sibling.
 
-## Single values and blocks of items
+The distinction also matters in generated C#. The `nullable` argument of a
+codec factory controls whether it accepts and writes the null marker.
+`CollectionCodecs.Nullable` only changes the C# reference annotation on the
+existing codec. Applying that annotation alone cannot enable null values.
 
-| Operation | Meaning |
-| --- | --- |
-| `Read` / `Write` | Process one value, including its header if it has one |
-| `ReadItems` / `WriteItems` | Process items whose count was already handled by their container |
-| `SkipItems` | Advance past items without retaining them |
-| `WriteSelectedItems` | Select and write a dictionary column without creating a separate column array |
+## Preserving order and association
 
-Scalar codecs override block operations to copy contiguous memory. Other codecs
-can use the element-wise defaults. `MinimumEncodedSize` allows the reader to reject
-impossible counts before allocating a result container.
+A sequence represents the order in which the caller observes its items.
+For an input of `[3, 1, 2]`, both `Queue<int>.Dequeue()` and `Stack<int>.Pop()`
+must return `3` first. The queue accepts the decoded order directly. The stack
+constructor pushes each item, so the binding reverses the items before
+construction. Both use the same bytes.
 
-The managed sequence reader reads the count, reads that many items,
-and passes the independently owned list to the construction callback. The write path
-obtains the count, writes it, and delegates item encoding to the item codec.
-Lazy sequences need one snapshot to obtain their count; existing lists and other
-countable sequences do not need that snapshot.
+A dictionary stores all keys followed by all values. Entry *i* pairs key *i*
+with value *i*. Both writers capture the pairs once because two independent
+enumerations could disagree about order. The managed reader uses two positions
+in the same buffer, one in each block. This lets it insert complete pairs
+directly into the dictionary without allocating separate key and value arrays.
 
-The Python encoder uses the same count for the header and the final size check.
-For iterators without a known length it reserves space for the count, encodes each
-item as it arrives, and fills in the header when enumeration finishes.
+An incorrect count can make the next value look like part of the current one.
+The writer checks a known count against the number of items produced. For a
+one-pass Python iterable, it fills in the count after encoding. A managed
+sequence with no known count is materialized once. Neither approach requires a
+second pass over a potentially exhausted iterator.
 
-## Why dictionary decoding has two cursors
+## Avoiding intermediate copies
 
-The dictionary payload is `[entry count][all keys][all values]`.
-`DictionaryCodec` copies the reader cursor at the start of the keys, then advances
-the original cursor past the keys to the values. Each loop reads a key from the
-first cursor and a value from the second cursor and inserts the pair into the final
-dictionary. Copying this cursor copies only a span descriptor; it does not copy
-the underlying bytes or allocate key/value arrays.
+The current codecs avoid intermediate copies where storage and enumeration
+order agree. A fixed-width scalar block can go directly into the decoded
+list's storage. In the other direction the writer can read an exact `List<T>`
+as a contiguous block. A derived list can override enumeration order, so
+the writer must enumerate it instead.
 
-The reader is passed by `ref` so nested codecs advance their caller's cursor.
-The original cursor finishes after the values, ready for the next enclosing item.
+The Python encoder appends scalar blocks directly from existing buffers.
+Passing a ctypes array over the encoded bytes directly to the native call
+avoids a reference cycle that would delay release of the input bytes.
+For results, the managed writer copies the completed payload into a separate
+native allocation so that it survives the call.
 
-## Nullability
+Python can decode scalar blocks through temporary views of the native result.
+A view that escapes through an exception traceback can outlive the allocation.
+Release every view on both success and failure before freeing the buffer.
+The [ABI reference](abi-maintenance.md#copied-collection-buffers) specifies
+the layout, validation rules and release responsibilities.
 
-The `nullable` factory argument controls whether `-1` is accepted as a null marker.
-It applies to that codec's value, so a nullable list and nullable list items are
-independent choices.
+## Adding a managed collection type
 
-`CollectionCodecs.Nullable(codec)` only adjusts the C# nullable reference annotation
-of an existing codec. It returns the same object and changes no runtime behavior:
+First decide whether the new declaration represents an existing list, set or
+dictionary. If it does, keep the Python contract and buffer format unchanged.
 
-```csharp
-var nullableStringCodec = CollectionCodecs.Nullable(
-    CollectionCodecs.String(nullable: true));
-```
+1. Map the generic definition in `TypeMapping` to the existing logical kind
+   and a `CollectionConstruction` rule. Check that the constructed object is
+   assignable to the declared parameter type.
+2. If the existing rules cannot construct it, extend the construction logic in
+   `NativeEmitter`. Keep ordering and comparer behavior explicit. Reuse the
+   existing item codecs through `CollectionCodecs`.
+3. Test the mapping and construction in `tests/SharpBind.Tests/CollectionTests.cs`.
+   Check the installed Python API in `tests/integration/test_collections.py`.
+   Include a case where an incorrect construction rule would be visible, such as
+   distinct first and last items for a stack.
 
-The inner argument enables null strings; the outer call exposes the type as
-`CopiedValueCodec<string?>` to generated C#. Keeping this distinction avoids a
-runtime wrapper for a compile-time annotation.
-
-The [ABI maintenance guide](abi-maintenance.md#copied-collection-buffers) specifies
-the exact payload format and ownership rules shared with Python.
+A new encoding also changes how both runtimes interpret the same bytes. Update
+the managed codecs in `SharpBind.Interop` and the Python implementation in
+`_collections.py` together. Check the actual bytes in each direction as well
+as round trips. A reader and writer that share the same mistake can otherwise
+hide a format change.

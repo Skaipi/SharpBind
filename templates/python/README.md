@@ -1,34 +1,38 @@
 # PYTHON_DISTRIBUTION
 
-Python bindings for NativeBindings, including documented signatures and type stubs.
+This package provides Python bindings for NativeBindings. The wheel includes
+the native library, Python wrappers and type stubs. You can install it on a
+compatible host without a .NET installation or compiler.
 
 ```shell
-pip install PYTHON_DISTRIBUTION
+python -m pip install PYTHON_DISTRIBUTION
 ```
 
-NumPy is installed automatically when the generated API uses numeric arrays.
-Exported instances support context managers and an explicit `close()` method.
-Array results are ordinary NumPy arrays whose storage follows Python references.
+Import `PYTHON_MODULE` in Python. Use `help()` on an exported class or method
+to inspect its signature and documentation. Use a `with` block for instances
+or call `close()` when finished. Lists, sets and dictionaries are copies.
+Numeric array methods can share storage, so check the method's documentation
+before modifying an array. NumPy is installed automatically for array and
+tensor APIs.
 
-To build a wheel, install .NET 9.0 or higher, Native AOT compiler prerequisites, Python 3.11 or later, and the Python packaging tools:
+## Build a wheel from source
+
+Build on the target OS and architecture. Install the .NET 9 or later SDK,
+Native AOT build tools, a C compiler and conventional 64-bit CPython 3.11
+or later with development headers. From the directory containing
+`pyproject.toml`, install the build tools and create a local wheel.
 
 ```shell
-python -m pip install hatchling twine setuptools
-dotnet msbuild native/NativeBindings.csproj -restore -t:SharpBindPackage -p:Configuration=Release
+python -m pip install "hatchling>=1.27,<2" "twine>=6" "setuptools>=77"
+dotnet msbuild native/NativeBindings.csproj -restore -t:SharpBindPackage -p:Configuration=Release -p:SharpBindLocalWheel=true
 ```
 
-The SharpBind NuGet package includes all SharpBind build helpers. They use the
-tools already installed in your Python environment. Set `SharpBindPythonExecutable` to select a particular interpreter.
-NumPy is needed for numerical use, not for building the wheel.
-The wheel includes private binding support and the compiled CPython adapter; no separate SharpBind Python distribution is required.
-Hatchling assembles the wheel, and Setuptools compiles the adapter during the build.
+The wheel appears in `dist/`. Set `SharpBindPythonExecutable` to select an
+interpreter or `SharpBindWheelOutput` to change the destination. Use the
+MSBuild target for native compilation and packaging. Direct `python -m build`,
+editable installs and source distributions are unsupported.
 
-Linux release builds also need `auditwheel>=6` and `patchelf>=0.14`; macOS needs
-`delocate>=0.12`. Build Linux releases inside a manylinux environment.
-The target repairs platform dependencies and validates the final wheel before
-writing it to `dist`. Set `SharpBindLocalWheel=true` to skip repair for local use,
-or `SharpBindWheelOutput` to change the output directory.
-
-Build through MSBuild; direct `python -m build`, editable installs and source
-distributions are unsupported. Installing and using a completed wheel requires
-neither the .NET SDK nor the build tools.
+For a release, omit `-p:SharpBindLocalWheel=true`. Linux x64 releases require a
+`manylinux_2_28` environment, `auditwheel>=6` and `patchelf>=0.14`. Apple
+Silicon macOS 14+ releases require `delocate>=0.12`. Windows x64 needs no
+additional repair tool. See [SharpBind wheel builds](https://skaipi.github.io/SharpBind/configuration.html#wheel-builds).

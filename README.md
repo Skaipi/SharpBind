@@ -5,32 +5,24 @@
   </picture>
 </p>
 
-# Your C# library, ready for Python
+# SharpBind
 
-SharpBind turns annotated C# APIs into installable Python packages. It builds a
-self-contained Native AOT library and generates the Python interface, so your users
-can install a wheel with `pip` without installing the .NET runtime or a separate
-SharpBind Python package. Numerical APIs use ordinary NumPy arrays.
+SharpBind turns a C# library into a Python wheel. Mark the public methods you
+want to expose with `[PythonExport]`. SharpBind generates Python classes,
+signatures, docstrings and type stubs, then compiles the C# code into a
+self-contained native library with .NET Native AOT.
 
-[Getting started](https://skaipi.github.io/SharpBind/getting-started.html) · [Documentation](https://skaipi.github.io/SharpBind/) · [Examples and API guide](https://skaipi.github.io/SharpBind/python-runtime.html)
+Python users install the wheel with `pip`. Each wheel includes its own binding
+support, so users need no .NET installation or separate SharpBind package.
+APIs with numeric arrays or tensors declare NumPy as a dependency.
 
-## What you can build
+[Build your first wheel](https://skaipi.github.io/SharpBind/getting-started.html) · [Documentation](https://skaipi.github.io/SharpBind/) · [Supported types](https://skaipi.github.io/SharpBind/supported-types.html)
 
-- **Reuse C# code in Python.** Export static methods, stateful classes, and named
-  specializations of generic classes with `[PythonExport]`.
-- **Offer a natural Python API.** Get snake_case methods, keyword arguments,
-  defaults, type stubs, and docstrings generated from C# XML documentation.
-- **Share numerical data without copying.** Work directly with NumPy arrays,
-  CPU DLPack producers, and numeric buffers through tensor views. Return shared
-  NumPy arrays or explicitly retain storage in C# for later use.
-- **Control data and object lifetimes.** Choose copied numeric arrays or shared
-  arrays; use Python context managers to dispose exported C# instances.
-- **Ship wheels from MSBuild.** Scaffold a binding project, then generate,
-  compile, package, and validate it with the `SharpBindPackage` target.
+## Share a NumPy array with C#
 
-## C# in, Python out
-
-Export a C# class that scales an array in place:
+The method signature controls how data moves between languages. A writable
+`TensorView<double>` lets C# update the caller's array in place. The exported
+class can also hold state between calls.
 
 ```csharp
 using SharpBind;
@@ -52,37 +44,50 @@ public sealed class Scaler
 }
 ```
 
-After building and installing your generated `example_lib` package:
+With the generated package installed as `example_lib`, Python can pass a
+writable, C-contiguous `float64` array directly.
 
 ```python
 import numpy as np
 from example_lib import Scaler
 
 values = np.arange(4, dtype=np.float64)
-
 with Scaler(factor=2.0) as scaler:
     scaler.scale_in_place(values=values)
 
 np.testing.assert_array_equal(values, [0, 2, 4, 6])
 ```
 
-The C# method modifies the original NumPy storage. Writable tensor views require
-an exact dtype and C-contiguous storage; read-only views also accept strided arrays.
-Use `T[]` when you want a checked copy instead.
+The view expires when the method returns. Leaving the `with` block releases the
+managed instance. The array still belongs to Python.
 
-## Build your first package
+## Choose a data contract
 
-Follow [Getting started](https://skaipi.github.io/SharpBind/getting-started.html) to annotate your API, scaffold
-the Python project, and build a wheel. Authors need .NET 9.0 or higher, Native AOT build tools, CPython, and Python packaging tools; wheel users need no .NET SDK or compiler.
+| What the method needs | C# signature |
+| --- | --- |
+| Independent values, including nested Python containers | Scalars, strings, lists, sets or dictionaries |
+| An independent one-dimensional numeric array | `T[]` |
+| Read access to a slice, transpose or reversed array | `ReadOnlyTensorView<T>` |
+| In-place updates to contiguous storage | `TensorView<T>` |
+| A shared array result or storage retained across calls | `Tensor<T>` |
 
-Release targets are Windows x64, Linux x64 (glibc 2.28+), and Apple Silicon macOS 14+, with conventional CPython 3.11–3.14.
-Build a wheel on each target OS; see [platform requirements](https://skaipi.github.io/SharpBind/configuration.html#wheel-builds).
+SharpBind supports synchronous static methods, stateful classes and named
+specializations of generic classes. Exported code must be Native AOT-compatible.
+Use a C# facade for APIs that depend on async methods, callbacks or arbitrary
+object graphs. Shared tensors require CPU storage.
 
-SharpBind supports synchronous, Native AOT-compatible APIs, scalar values, strings,
-numeric arrays, and CPU tensors. Async methods, GPU tensors, callbacks, and general
-object interchange are outside the current scope. See [Supported types](https://skaipi.github.io/SharpBind/supported-types.html)
-and [Exporting APIs](https://skaipi.github.io/SharpBind/exporting-apis.html) to check your API's fit.
+## Build and distribute a package
 
-[Contributing](https://skaipi.github.io/SharpBind/contributing.html) · [Publishing](https://skaipi.github.io/SharpBind/publishing.html) · [Issues](https://github.com/Skaipi/SharpBind/issues) · [MIT license](https://github.com/Skaipi/SharpBind/blob/HEAD/LICENSE)
+Library authors need the .NET 9 or later SDK, Native AOT build tools and
+conventional 64-bit CPython. The [getting started guide](https://skaipi.github.io/SharpBind/getting-started.html)
+shows how to scaffold a binding project, run the `SharpBindPackage` MSBuild
+target and install the wheel.
 
-> **AI disclaimer:** Some parts of the documentation, tests, and build tools were created with AI tools and may contain small mistakes. Take them with a grain of salt.
+Build a wheel on each target platform. Release targets are Windows x64, Linux
+x64 with glibc 2.28 or later, and Apple Silicon macOS 14 or later. The test
+matrix covers CPython 3.11–3.14. See [wheel builds](https://skaipi.github.io/SharpBind/configuration.html#wheel-builds)
+for prerequisites and release settings.
+
+[Using generated packages](https://skaipi.github.io/SharpBind/python-runtime.html) · [Architecture](https://skaipi.github.io/SharpBind/architecture.html) · [Contributing](https://skaipi.github.io/SharpBind/contributing.html) · [Issues](https://github.com/Skaipi/SharpBind/issues) · [MIT license](https://github.com/Skaipi/SharpBind/blob/HEAD/LICENSE)
+
+> Parts of the documentation, tests and build tools were created with AI assistance and may contain errors.

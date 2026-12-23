@@ -1,189 +1,173 @@
 # Contributing to SharpBind
 
-Use .NET 10, conventional 64-bit CPython 3.11 or higher, and Native AOT build tools for your target OS.
-Consumer binding projects support .NET 9.0 or higher.
+Start with the [architecture overview](architecture.md) to identify which
+component owns the behavior you want to change. Edit the generator or
+runtime sources and regenerate the bindings. A passing managed test checks
+one part of that work. An installed-wheel test also checks that the generated
+Python, private runtime and compiled library work together.
 
 ## Build and test
 
-From the repository root:
+Use the .NET 10 SDK for repository development, conventional 64-bit CPython
+3.11–3.14 with development headers, a C compiler and the
+[Native AOT prerequisites](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/)
+for your host. Consumer bridge projects support .NET 9 and later.
+
+Run these commands from the repository root in an activated Python virtual
+environment.
 
 ```shell
-python -m pip install hatchling twine setuptools numpy
+python -m pip install "hatchling>=1.27,<2" "twine>=6" "setuptools>=77" numpy
 dotnet test tests/SharpBind.Tests/SharpBind.Tests.csproj --filter "TestCategory!=BuildIntegration"
+python -m unittest discover -s tests -p "test_*.py" -v
 python tests/package_smoke.py
 ```
 
-The default smoke test builds the runtime wheel and packages the source fixture through the MSBuild target, then runs the integration tests and examples against an isolated installation with .NET absent from PATH.
+The filtered managed suite skips tests that launch the generator or MSBuild
+in another process. The Python unit tests use the packaging helpers directly
+and require no installed fixture. The smoke test builds from source using
+project references, installs fresh wheels in isolated environments and runs
+the integration suite with .NET absent from `PATH`.
 
-The managed filter skips tests that launch the generator or MSBuild in another process.
-Run the unfiltered command when changing CLI diagnostics or build targets.
+The fixture exercises the exported API. A second package checks isolation
+and array exchange between packages. A third exercises scalars and
+collections without NumPy. The smoke test downloads a compatible NumPy wheel
+before installing the numerical packages offline.
 
-After a successful smoke test, inspect the generated wrappers in `artifacts/fixtures/sharpbind_fixture/_bindings.py` and `_bindings.pyi`.
-These files contain the last successfully tested output.
+### Choose checks for a change
 
-The completed run writes `artifacts/latest-build.json` with the exact wheel and workspace paths.
-Test the same build on additional interpreters with:
+| If you change… | Check these behaviors |
+| --- | --- |
+| Discovery, validation or emission | Valid and rejected declarations, annotations, defaults and agreement between runtime signatures and stubs |
+| Argument or result conversion | Boundary values, nullability, error translation and successful and failed conversions through a fresh wheel |
+| Handles or storage ownership | Close during active calls, cleanup after partial acquisition, retained tracebacks and exactly-once release |
+| Generator CLI or MSBuild targets | Run the unfiltered managed suite to include child-process diagnostics and build integration |
+| NuGet contents, template or packaging | Run the full package test below to exercise a new consumer |
+| Native layout, type IDs or ownership conventions | Follow [ABI maintenance](abi-maintenance.md) and check the compiled adapter as well as managed layouts |
 
-```shell
-python tests/python_matrix.py --python /path/to/python3.11 --python /path/to/python3.12
-```
-
-Packaging unit tests use source build helpers and need no installed fixture or runtime. Run:
-
-```shell
-python -m unittest discover -s tests -p "test_*.py" -v
-```
-
-Installed-package tests live in `tests/integration`, grouped by API behavior.
-Prefer tests with one behavioral purpose, descriptive input names, and `subTest` for tables of cases.
-Assert observable behavior rather than internal aliases or generated formatting.
-Keep memory ownership and interop checks when refactoring.
+Add focused managed regressions in `tests/SharpBind.Tests` and installed API
+cases in `tests/integration`. Prefer assertions about observable behavior.
+Use known byte sequences or explicit field offsets where representation is
+part of the contract.
 
 ## Build local packages
 
-Use this check when changing NuGet contents, templates, MSBuild integration, or Python packaging, or when you need packages to try in another project:
+To test the same installation path a library author uses, run the full
+managed suite and the template-based smoke test.
 
 ```shell
 dotnet test tests/SharpBind.Tests/SharpBind.Tests.csproj
 python tests/package_smoke.py --full
 ```
 
-The unfiltered managed command includes tests that launch the generator and MSBuild.
-The `--full` smoke test then:
-
-1. Packs `src/SharpBind/SharpBind.csproj` into a NuGet package containing the library, generator, build helpers, and Python project template.
-2. Installs that template in an isolated template directory, creates a consumer, and restores SharpBind from the local NuGet package.
-3. Builds a fixture wheel, removes a temporary export, and rebuilds to check that deleted exports disappear and handwritten Python sources survive.
-4. Builds a second independently named package, installs both fixture wheels offline in a fresh virtual environment, and checks native ownership and package isolation with .NET absent from PATH.
+The full test packs SharpBind into a NuGet package, installs the template
+in an isolated directory and restores a new consumer from the local package.
+It also removes a temporary export and rebuilds. The obsolete method must
+disappear from the generated bindings while handwritten Python code survives.
 
 ### Find the packages
 
-After the command succeeds, inspect the manifest again:
+Each successful smoke test writes `artifacts/latest-build.json`. Inspect this
+manifest to locate the exact outputs of that run.
 
 ```shell
 python -m json.tool artifacts/latest-build.json
 ```
 
-Check that `full` is `true`. In the paths below, replace `<workspace>` with its `workspace` value and `<wheels>` with its `wheels` value.
+Use the values of `workspace` and `wheels` in place of `<workspace>` and
+`<wheels>` below. The package and template paths require `full` to be `true`.
 
-| Location | Contents or purpose |
+| Location | Contents |
 | --- | --- |
-| `<workspace>/packages/SharpBind.<version>.nupkg` | NuGet library, generator, build helpers, and template |
-| `<wheels>/sharpbind_fixture-*.whl` | Generated bindings, private support, CPython adapter, and Native AOT fixture |
-| `<wheels>/sharpbind_peer-*.whl` | Independently bundled package for isolation and array interchange tests |
-| `<wheels>/sharpbind_scalar-*.whl` | Scalar-only package tested without any Python dependencies |
-| `<workspace>/NuGet.Config` | Routes SharpBind restores to `packages` and uses a workspace-local NuGet cache |
-| `<workspace>/template-hive` | Template installation created by the test |
-| `<workspace>/Managed` and `<workspace>/python` | Managed library and generated Python project used by the test |
-| `<workspace>/consumer-test` | Virtual environment and integration tests used to verify installation |
+| `<wheels>/sharpbind_fixture-*.whl` | Primary API fixture and its private runtime |
+| `<wheels>/sharpbind_peer-*.whl` | Independent package for cross-package tests |
+| `<wheels>/sharpbind_scalar-*.whl` | Package tested without NumPy |
+| `<workspace>/consumer-test` | Isolated installations and integration tests |
+| `<workspace>/packages/SharpBind.<version>.nupkg` | Managed library, generator, build support and template |
+| `<workspace>/NuGet.Config` | Local SharpBind package source and workspace-specific NuGet cache |
+| `<workspace>/template-hive` | Isolated template installation |
+| `<workspace>/Managed` and `<workspace>/python` | Consumer projects created by the full check |
 
-These outputs are retained after the test.
-Ordinary `--full` runs put wheels in `<workspace>/wheels` and skip platform repair.
-
-For release checks, install `abi3audit` and the [platform repair tools](configuration.md#wheel-builds),
-then run `python tests/package_smoke.py --audit`. This includes the full package test,
-repairs the wheels, and audits every consumer wheel with `abi3audit --strict` before testing installation.
+For a quick inspection of generated Python, use
+`artifacts/fixtures/sharpbind_fixture/_bindings.py` and `_bindings.pyi`.
+These are copies from the last successful smoke test.
 
 ### Try the local packages in a new project
 
-Create your trial project inside the reported workspace so its `NuGet.Config` selects the freshly built SharpBind package:
+Create a fresh subdirectory under the full test's workspace. The parent
+`NuGet.Config` directs restores to the local package. Substitute the version
+from the `.nupkg` filename and the absolute workspace path in these commands.
 
 ```shell
 cd "<workspace>"
+mkdir trial
+cd trial
 dotnet new classlib -n Example
 dotnet add Example/Example.csproj package SharpBind --version <version>
 ```
 
-Add the documented `Counter` class from [Create the C# API](getting-started.md#create-the-c-api) to `Example/Counter.cs`.
-In `Example/Example.csproj`, enable XML documentation inside its `PropertyGroup`:
-
-```xml
-<GenerateDocumentationFile>true</GenerateDocumentationFile>
-```
-
-Create the Python project using the template installation from this build, then build a local wheel.
-Run these commands while still in `<workspace>`:
+Follow [Create the C# API](getting-started.md#create-the-c-api) to replace
+`Example/Class1.cs` with the counter and enable XML documentation.
+Use the isolated template installation from the test when scaffolding the
+bridge.
 
 ```shell
-dotnet new sharpbind-python -n ExampleNative -o example-python --module example_lib --library ../../Example/Example.csproj --debug:custom-hive "<workspace>/template-hive"
-dotnet msbuild example-python/native/ExampleNative.csproj -restore -t:SharpBindPackage -p:Configuration=Release -p:SharpBindLocalWheel=true
+dotnet new sharpbind-python -n ExampleNative -o python --module example_lib --library ../../Example/Example.csproj --debug:custom-hive "<workspace>/template-hive"
+dotnet msbuild python/native/ExampleNative.csproj -restore -t:SharpBindPackage -p:Configuration=Release -p:SharpBindLocalWheel=true
+python -m pip install --no-index --find-links python/dist --force-reinstall example-lib
 ```
 
-The `--library` path is relative to the generated `example-python/native` directory.
-`--debug:custom-hive` selects the isolated template installed by `--full`.
-`SharpBindLocalWheel=true` skips platform repair.
-The resulting wheel is in `example-python/dist`.
+Continue with [Check the installed class](getting-started.md#check-the-installed-class).
+After editing the trial library, rebuild and reinstall its wheel. After
+changing SharpBind itself, run `--full` again from the repository root and
+use the new workspace to avoid reusing cached packages.
 
-Install your generated wheel. Its implementation is self-contained; numerical
-APIs declare NumPy automatically:
+## Check a release build
+
+Ordinary smoke tests skip platform repair. To exercise release packaging,
+install `abi3audit` and the [repair tools for your platform](configuration.md#wheel-builds)
+in the build environment.
 
 ```shell
-python -m pip install --force-reinstall --find-links example-python/dist "example-lib==<version>"
-python -c "from example_lib import Counter; counter = Counter(10); print(counter.add(5)); counter.close()"
+python -m pip install abi3audit
+python tests/package_smoke.py --audit
 ```
 
-The last command should print `15`.
-After changing your example, rerun the MSBuild command and reinstall its wheel.
-After changing SharpBind itself, rerun `--full` and use the new manifest paths so the trial project uses the new packages and cache.
+This includes the full template check, prepares release wheels and runs
+`abi3audit --strict` and `twine check --strict` before installation. Verify
+that the manifest records `audited` as `true`.
 
-To return to source development, change back to the repository root.
-The routine smoke test uses `tests/NativeFixture/NativeFixture.csproj` with project references and an explicit generator path, so it tests source changes without packing NuGet or installing the template.
+To test the same wheels on other installed interpreters, supply each path
+to the matrix runner. By default it reads the latest successful manifest.
 
-## Code organization
+```shell
+python tests/python_matrix.py --python /path/to/python3.11 --python /path/to/python3.12
+```
 
-ABI declarations and primitive mappings are maintained directly in C, C# and Python.
-See [ABI maintenance](abi-maintenance.md) for the files that must agree.
+## Code conventions
 
-The binding generator produces consumer wrappers and native exports from annotated managed APIs.
-Rebuild those outputs and native binaries together after changing ABI contracts.
-
-Read the implementation in the order one API call follows:
-
-1. `src/SharpBind.Generator/BindingGenerator.cs` coordinates discovery, validation and rendering.
-`TypeMapping.cs` holds the type representations; `BindingSchema.cs` writes their call descriptions.
-2. `PythonEmitter.cs` produces wrappers importing package-private `_sharpbind`
-support from `python/common-runtime`. That directory owns the interoperability
-implementation; `build/python/sharpbind_pack/adapter.py` handles bundling its
-sources and compiling the private CPython adapter.
-3. `_binding.py` prepares arguments and reads results.
-`_provider.py` loads the library, binds ctypes signatures from `_abi.py`, and translates native errors.
-4. `src/SharpBind.Generator/NativeEmitter.cs` emits native entry points that call the managed API through `src/SharpBind/Interop`.
-5. For shared arrays, follow `_borrow.py` and `_result.py` into `python/common-runtime/native`.
-`abi.h` defines the C layouts and is embedded directly by the generator when it emits a consumer header.
-
-Edit generator emitters and `src/SharpBind.Generator/Templates/SupportExports.cs.txt` to change generated code.
-Edit `src/SharpBind/Interop` or `python/common-runtime/native` to change compiled interop support.
-Generated wrappers and native exports are build outputs; regenerate them after changing their source.
-
-Add managed regression cases in `tests/SharpBind.Tests` and Python behavior cases in the appropriate `tests/integration/test_*.py` file.
-Ownership and lifetime changes need a fresh smoke test so the checks exercise newly compiled native libraries through installed wheels.
-
-Keep methods at one abstraction level.
-Explain ownership transitions and protocol constraints in comments.
-Avoid one-line blocks that hide cleanup and failure paths.
-
-Build helpers live in `build/python` and ship inside NuGet.
-They use the Python prerequisites installed at the start of this guide, plus platform repair tools for releases.
-Set `SharpBindPythonExecutable` to an interpreter's full path when calling MSBuild directly to use an environment other than `python` on PATH.
-
-For Python formatting, install and run Black from the repository root:
+Use the repository's `.editorconfig` for C# and `.clang-format` for native C.
+Keep ownership changes and failure cleanup visible, and explain protocol
+constraints in comments. Format Python sources with Black from the repository
+root.
 
 ```shell
 python -m pip install black
 python -m black --exclude '/(artifacts|bin|obj)/' build/python python/common-runtime/src tests
 ```
 
-Use the repository `.clang-format` for native C. C# follows `.editorconfig`.
-
 ## Documentation checks
 
-After editing documentation, restore the pinned DocFX tool and build the site from the repository root:
+Use relative Markdown links inside `docs/`. Keep the
+[attribute reference](reference/python-export-attribute.md) aligned with the
+public attribute, and verify tutorial commands against a newly generated
+project when the build changes.
 
 ```shell
 dotnet tool restore
 dotnet docfx docs/docfx.json --warningsAsErrors
 ```
 
-The rendered site is written to `docs/_site`.
-Fix warnings, including unresolved links, before submitting the change.
-Use relative Markdown links, keep the handwritten attribute reference consistent with the public attributes, and check that quickstart commands still follow the current build workflow.
+Review the rendered site in `docs/_site/`. Check navigation and fragment
+links as well as build warnings. Edit the Markdown sources and `docs/toc.yml`
+to change the site.

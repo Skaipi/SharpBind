@@ -1,125 +1,198 @@
 # Maintaining the binding schema and native ABI
 
-SharpBind maintains its ABI declarations directly in C, C# and Python.
-`python/common-runtime` is the interoperability layer shared by both sides;
-`build/python/sharpbind_pack` contains its build and packaging orchestration.
-Edit these source files by hand.
-Layout and installed-package tests check their agreement.
-The managed binding generator creates consumer wrappers, native exports and call descriptions; it does not generate SharpBind's own ABI declarations.
+A generated package depends on two agreements. The **schema** tells Python
+which native entry point implements a method and how to interpret its
+arguments and result. The **application binary interface (ABI)** defines how
+those arguments occupy memory, who owns them and how a call reports failure.
 
-## Changing the schema version
+The generator embeds the schema in the wrappers and writes a copy to
+`bindings.json`. It generates function declarations in `bindings.h` and
+implementations in `NativeExports.g.cs`. The common record layouts in C, C#
+and Python are maintained by hand. Rebuild and ship the wrappers, private
+support and native library together whenever the contract changes.
 
-Both parties must agree on their schema version.
-Update versions together when making an incompatible change to serialized call descriptions, native calling conventions, structure layouts, dtype IDs or ownership rules:
+## Call and error conventions
 
-| File | Constant |
-| --- | --- |
-| `src/SharpBind.Generator/BindingSchema.cs` | `BindingSchema.SchemaVersion` |
-| `python/common-runtime/src/sharpbind_runtime/_abi.py` | `SCHEMA_VERSION` |
+Generated methods use `cdecl` and return a signed 32-bit status. An instance
+method takes its `sb_handle` first. Explicit arguments follow in declaration
+order, then caller-provided result slots for a non-void result, then an
+`sb_error*`. Constructors write a handle. The status is `0` on success and
+`-1` on failure.
 
-`BindingSchema` writes the version into `bindings.json` and the schema embedded in the Python wrappers.
-`_provider.py` rejects schemas with a different version before loading the native library. 
-There is no separate native ABI version negotiation: the generated wrappers and native library must be rebuilt and shipped together.
-The NuGet package versions the generator, build helpers, and private Python/C support together.
-Each consumer wheel embeds the matching implementation.
+Initialize the error record with `size = sizeof(sb_error)` and zero the
+remaining fields. On failure, read the category and copy any UTF-8 diagnostic
+text before releasing the record. A populated `lease` owns both strings.
+Call `sharpbind_error_release` once for that lease, even if translating the
+error fails. A subsequent call cannot invalidate an earlier error's text.
 
-Refactoring source files does not require a version change when the serialized descriptions, layouts and behavior remain compatible.
+The integer category determines the Python exception and its `category`
+attribute. When diagnostic text is available, `managed_type` gives the
+original exception's full type name.
 
-When changing the schema's fields or meanings, inspect `BindingSchema.cs` and `BindingTypes.cs` alongside the Python runtime's `_abi.py`, `_provider.py`, `_arguments.py`, `_conversion.py` and `_result.py`.
-Update both emitters when the generated native entry points or Python wrappers need a different call shape.
-
-## Changing a native structure
-
-Keep field order, widths, alignment and ownership consistent across these files:
-
-| Structure | C# declaration | C declaration | Python declaration |
+| Code | Managed failure | Python exception | Category |
 | --- | --- | --- | --- |
-| Object handle | `src/SharpBind/Interop/AbiTypes.cs`: `SbHandle` | `python/common-runtime/native/abi.h`: `sb_handle` | `_abi.py`: `Handle` |
-| Error record | `src/SharpBind/Interop/AbiTypes.cs`: `SbError` | `python/common-runtime/native/abi.h`: `sb_error` | `_abi.py`: `Error` |
-| Tensor descriptor | `src/SharpBind/Interop/TensorDescriptor.cs` | `python/common-runtime/native/abi.h`: `sb_tensor` | `_abi.py`: `Descriptor` |
+| 1 | `ArgumentException` | `ValueError` | `argument` |
+| 2 | `ObjectDisposedException` | `RuntimeError` | `closed` |
+| 3 | `OverflowException` | `OverflowError` | `overflow` |
+| 4 | `OutOfMemoryException` | `MemoryError` | `allocation` |
+| 5 | `NotSupportedException` | `NotImplementedError` | `unsupported` |
+| 6 | Other managed exception | `RuntimeError` | `managed` |
+| Other | Unrecognized category | `RuntimeError` | `unknown` |
 
-Python paths in this table refer to `python/common-runtime/src/sharpbind_runtime`.
-The generator embeds `python/common-runtime/native/abi.h` directly into emitted `bindings.h` files; there is no second C header to maintain.
+The native entry point initializes valid result slots before converting inputs.
+On failure, do not interpret a result as a successful return. An input may
+already have transferred ownership, and managed side effects can persist.
+These rules matter when a later argument fails or a return value cannot be
+encoded.
 
-Also update the code that fills, validates and releases the changed record.
-For tensors this includes `TensorDescriptorValidation.cs`, `TensorMemory.cs`, `TensorInterop.cs` and the native adapter's descriptor and lease handling.
-Check sizes and field offsets in the managed layout tests and `tests/integration/test_tensors.py`, which compares ctypes with the compiled C adapter.
-Add validation and lifetime cases for new fields or ownership rules.
+## Ownership across the boundary
 
-## Changing supported primitive or tensor element types
+| Value | Caller responsibility | Native responsibility |
+| --- | --- | --- |
+| Object handle | Use the creating provider and matching class release entry | Validate provider, token and type. Stop new calls and drain active calls before disposing. |
+| Copied input | Keep the buffer alive through the call | Construct independent managed values |
+| Copied result | Decode and call `sharpbind_free` on each non-null result buffer, even on conversion failure | Allocate and register the buffer with the returning provider |
+| Borrowed tensor | Keep data and metadata alive throughout the call | Validate the descriptor and confine access to the call |
+| Owned tensor input | Release any unconsumed token | Clear `lease` and `release` on successful adoption and dispose the call's handle on every exit |
+| Tensor result | Adopt or release the transferred lease once | Transfer one live storage reference before disposing input handles |
 
-| File | Responsibility |
-| --- | --- |
-| `src/SharpBind.Generator/TypeMapping.cs` | Scalar representations in C#, C and ctypes; dtype names in call descriptions |
-| `src/SharpBind.Generator/BindingTypes.cs` | Logical element names used by discovery and emitters |
-| `src/SharpBind/Tensors/TensorElement.cs` | Managed tensor element IDs |
-| `python/common-runtime/native/dtypes.h` | Tensor IDs, sizes, buffer formats and DLPack codes |
-| `python/common-runtime/src/sharpbind_runtime/_abi.py` | Python tensor IDs and names |
-| `python/common-runtime/src/sharpbind_runtime/_conversion.py` | Checked scalar and copied-vector numeric bounds |
+An instance handle belongs to a provider, even if a different library issues
+the same token number. A tensor lease instead carries its own release callback.
+That callback must remain loaded, be safe to call from other threads and
+never throw. See [the runtime architecture](architecture.md) for how Python
+and managed code coordinate disposal.
 
-Existing tensor IDs are explicit ABI values; do not renumber them.
-When adding a tensor dtype, also review the supported dtype bounds and special cases in `native/descriptor.c`, `native/buffer.c` and `native/dlpack.c`, and the generator's Python typing and scalar emission.
-Boolean scalars use a byte on the native boundary; boolean tensors remain unsupported.
+## Copied buffers
 
-The maximum tensor rank is maintained in `native/dtypes.h` and `src/SharpBind/Interop/TensorDescriptorValidation.cs`.
-Device and access flag rules must likewise agree between managed validation and the C adapter.
+An input is a pointer and a signed 64-bit length. A result uses output
+pointers for both fields. The unit of the length and the representation
+of null depend on the declared kind.
+
+| Kind | Length unit | Nullable null |
+| --- | --- | --- |
+| String | UTF-8 bytes | Null pointer and length `-1` |
+| Numeric vector | Elements of the declared numeric type | Null pointer and length `-1` |
+| Collection | Bytes in the entire encoded value | Eight-byte payload containing the count `-1` |
+
+An empty string or vector has length zero. A nonempty buffer requires a valid
+pointer. Validate lengths against the managed array limit before constructing
+a span or allocating output storage.
 
 ## Copied collection buffers
 
-Lists, sets and dictionaries use `uint8_t*` plus an `int64_t` byte length for inputs,
-and `uint8_t**` plus `int64_t*` for results. The existing buffer release export owns
-the complete result allocation. No nested allocations or object handles cross the ABI.
-The schema's `list`, `set` and `dictionary` kinds contain an `item` type description;
-dictionaries also contain a `key` type description. Each description carries its own nullability.
+One collection occupies one allocation, including all nested values.
+The C signature uses `const uint8_t*` and `int64_t` for an input and
+`uint8_t**` and `int64_t*` for a result. The schema kinds `list`, `set` and
+`dictionary` all carry an `item` description. A dictionary also has a `key`.
+Each description specifies its own nullability.
 
-Keep `src/SharpBind/Interop/CollectionReader.cs`, the codec implementations in
-`src/SharpBind/Interop/Collections`, and
-`python/common-runtime/src/sharpbind_runtime/_collections.py` aligned.
-`CollectionCodecs.cs` contains the factories used by generated exports;
-see [understanding collection codecs](collection-codecs.md) for their composition
-and the division of responsibilities between files.
-The payload begins with a signed little-endian 64-bit element count; `-1` denotes
-a nullable null container and `0` denotes an empty container.
-Primitive items form a contiguous block using their native byte order and ABI width,
-including one-byte Booleans restricted to 0 or 1.
-Strings contain a signed little-endian 64-bit UTF-8 byte length followed by those bytes;
-`-1` denotes a nullable null string. Nested containers recursively use this same encoding.
-Dictionaries contain a key block followed by a value block, both with the outer count.
-Readers reject invalid counts, truncated blocks and trailing bytes before invoking user code.
-Collection codecs are composed as closed generic calls in generated C# for Native AOT.
+All counts and string byte lengths **inside the payload** are signed
+little-endian 64-bit integers. A header of `-1` ends an allowed null value
+immediately. A header of `0` denotes a present, empty value. No other negative
+header is valid.
 
-The managed reader uses a bounded span over the call-owned input buffer. Scalar lists
-are copied directly into their final list storage, and strings decode directly from UTF-8 spans.
-Dictionary decoding uses independent cursors for the key and value blocks, avoiding
-temporary key and value arrays. Encoding uses one growable byte buffer and copies its
-written span into the independently owned native result allocation. The scalar writer
-copies storage directly for an exact `List<T>` and enumerates derived lists to preserve
-their order. Dictionaries snapshot pairs once to preserve key/value association,
-and lazy managed sequences are materialized once to determine their count.
+| Value | Layout |
+| --- | --- |
+| Scalar | Fixed ABI width in native byte order. A Boolean is one byte, `0` or `1`. |
+| String | Byte length followed by exactly that many strict UTF-8 bytes |
+| List or set | Item count followed by that many encoded items |
+| Dictionary | Entry count, then all keys, then all values. Both blocks use that same count. |
 
-Python decodes native result buffers through temporary memoryviews. Scalar views are
-converted directly into Python containers, without cloning the payload or building an
-intermediate numeric array. All views must be released before the result allocation is
-freed, including on failures with retained exception tracebacks. Python input encoding
-extends its byte buffer from existing scalar buffers without creating a `tobytes()` clone.
-Check the remaining byte budget before allocating a scalar block. Pass the ctypes
-array directly to the native call so the temporary buffer can be released at call exit.
-Buffer growth and reconstruction of independently owned results can still require copies;
-these implementation optimizations do not change the payload format or ownership rules.
+For a `Dictionary<string, List<int>?>` containing `{"x": [1, 2], "y": None}`,
+the payload is 50 bytes. Offsets below are in bytes from its start.
 
-## Changing supported platforms
+| Offset | Contents | Interpretation |
+| --- | --- | --- |
+| 0 | `2` | Two entries |
+| 8 | `1`, then `x` | First key, 9 bytes |
+| 17 | `1`, then `y` | Second key, 9 bytes |
+| 26 | `2`, then two 32-bit integers `1` and `2` | First list, 16 bytes |
+| 42 | `-1` | Second list is null |
 
-Update `build/python/sharpbind_pack/_platform.py`.
-The packager copies this same source into each consumer wheel, so build-time and installed host checks agree.
+Validate each block against the **remaining** bytes, including the space
+already consumed by variable-width keys. Reject impossible counts before
+allocating a container, and reject truncated data, invalid Boolean bytes,
+invalid UTF-8 and trailing bytes. Dictionary reconstruction must detect
+duplicate keys under the receiving language's equality rules.
+
+The managed reader must finish one whole input before the exported method
+runs. Python must release all temporary views, including views reachable
+through a traceback, before freeing a native result. See
+[collection codecs](collection-codecs.md) for composition, construction
+and the consequences of changing this layout.
+
+## Tensor descriptors
+
+Set `sb_tensor.size` to `sizeof(sb_tensor)`. The only supported device is
+CPU type `1`, device ID `0`. Flag bit 0 grants write access. Other flag bits
+are invalid. Shape entries are nonnegative lengths, and strides are signed
+byte distances. Each stride must be a multiple of the element size and
+cannot be `INT64_MIN`. Rank zero describes one element. Ranks 1 through 32
+require both shape and strides.
+
+The data pointer addresses logical element zero. A reversed view can reach
+bytes before that address. Validate alignment, element counts, byte lengths
+and the lowest and highest reachable addresses with checked arithmetic.
+A zero dimension makes the tensor empty, even if multiplying earlier
+dimensions alone would overflow. An empty tensor needs no data pointer.
+The exporter remains responsible for a live allocation covering every
+reachable element.
+
+A writable view requires writable C-contiguous storage. For nonempty tensors,
+a singleton axis places no restriction on the contiguous stride beyond the
+general stride checks. Read access can use negative or zero strides. Keep
+the C adapter and managed validation consistent on these cases.
+
+When adopting an owned tensor, copy the shape and strides before the caller
+can release those metadata buffers. Share the element storage through the
+lease. Clearing the caller's ownership fields signals that the receiver
+has taken responsibility for exactly one release.
+
+## Changing the schema version
+
+Change `BindingSchema.SchemaVersion` in the generator and `SCHEMA_VERSION` in
+the private Python runtime's `_abi.py` together for incompatible changes to
+the schema, calling convention, layouts, dtype IDs or ownership rules.
+Compatible internal refactoring needs no version change.
+
+Python checks the embedded schema version before loading the library.
+There is no independent ABI handshake with the binary. Mixing old and new
+artifacts can therefore pass the schema check and still call an incompatible
+function.
+
+## Where to make a change
+
+The C declarations in `python/common-runtime/native/abi.h` are embedded in
+the generated header. Edit this source and keep field order, widths, alignment
+and ownership consistent with the following declarations.
+
+| C record | C# in `SharpBind.Interop` | Python in `_abi.py` |
+| --- | --- | --- |
+| `sb_handle` | `SbHandle` in `AbiTypes.cs` | `Handle` |
+| `sb_error` | `SbError` in `AbiTypes.cs` | `Error` |
+| `sb_tensor` | `TensorDescriptor` | `Descriptor` |
+
+For changes beyond record layout, review the parts that produce and consume
+the affected data together.
+
+| Change | Components that must agree |
+| --- | --- |
+| Call shape or schema | Generator type mappings, `BindingSchema`, native and Python emitters, C declarations, Python ctypes signatures, argument and result conversion |
+| Primitive type | `TypeMapping`, `LogicalElement`, Python annotations, scalar bounds in `_conversion.py` and collection formats in `_collections.py` |
+| Tensor dtype | Managed `TensorElement`, native `dtypes.h`, Python `TENSOR_DTYPES`, descriptor validation, buffer formats and DLPack codes |
+| Tensor rank or ownership | `TensorDescriptorValidation`, `TensorMemory`, `TensorInterop` and the C adapter's descriptor and lease handling |
+| Host platform | `build/python/sharpbind_pack/_platform.py`, native staging, library validation, wheel repair and the CI matrix |
+
+Preserve assigned tensor dtype IDs when adding an element type. A Boolean
+scalar has an ABI representation but no tensor dtype. The packager bundles
+the same platform check used during the build so installed packages can
+reject incompatible hosts.
 
 ## Verifying a change
 
-Run the managed tests, then build fresh wheels and run the installed-package smoke test:
-
-```shell
-dotnet test tests/SharpBind.Tests/SharpBind.Tests.csproj
-python tests/package_smoke.py
-```
-
-Follow the [contributor checks](contributing.md) for the platform and packaging tests.
-Never mix wrappers generated for the new contract with an older native library.
+Run the [managed and installed-wheel checks](contributing.md#build-and-test)
+against fresh outputs. Compare structure sizes and field offsets across
+managed, C and ctypes declarations. For a representation change, test known
+bytes in both directions. For an ownership change, exercise successful
+transfer, rejection before adoption, failure after adoption and cleanup
+while a Python exception remains reachable.
