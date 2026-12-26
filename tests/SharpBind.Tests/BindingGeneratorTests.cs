@@ -151,6 +151,23 @@ public class BindingGeneratorTests
         Assert.IsFalse(Directory.Exists(directory), "Invalid concurrency settings must fail before writing outputs.");
     }
 
+    [TestMethod]
+    public void WritableTensorRequiresAnOwnerParameter()
+    {
+        foreach (var parameter in new[] { typeof(int), typeof(TensorView<double>), typeof(ReadOnlyTensorView<double>) })
+        {
+            var assembly = Define(type =>
+            {
+                var method = Method(type, parameters: [parameter]);
+                method.DefineParameter(1, ParameterAttributes.None, "data").SetCustomAttribute(
+                    new CustomAttributeBuilder(typeof(WritableTensorAttribute).GetConstructor(Type.EmptyTypes)!, []));
+            });
+            var error = Assert.ThrowsException<BindingValidationException>(() => Generate(assembly));
+            StringAssert.Contains(error.Message, "[WritableTensor]");
+            Assert.IsFalse(Directory.Exists(directory));
+        }
+    }
+
     private static CustomAttributeBuilder Export(string? name = null, params Type[] typeArguments)
     {
         var constructor = typeArguments.Length == 0

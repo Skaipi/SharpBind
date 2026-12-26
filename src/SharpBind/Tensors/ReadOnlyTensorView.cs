@@ -6,13 +6,18 @@ public readonly unsafe ref struct ReadOnlyTensorView<T> where T : unmanaged
     private readonly T* data;
     private readonly ReadOnlySpan<long> shape;
     private readonly ReadOnlySpan<long> strides;
+    private readonly bool strided;
 
     // Only the interop subsystem constructs views from validated native storage.
     internal ReadOnlyTensorView(T* data, long length, ReadOnlySpan<long> shape, ReadOnlySpan<long> strides)
+        : this(data, length, shape, strides, TensorLayout.IsContiguous(shape, strides, sizeof(T), length)) { }
+
+    internal ReadOnlyTensorView(T* data, long length, ReadOnlySpan<long> shape, ReadOnlySpan<long> strides, bool contiguous)
     {
         this.data = data;
         this.shape = shape;
         this.strides = strides;
+        strided = !contiguous;
         Length = length;
     }
 
@@ -26,13 +31,14 @@ public readonly unsafe ref struct ReadOnlyTensorView<T> where T : unmanaged
     public ReadOnlySpan<long> Strides => strides;
 
     /// <summary>Read an element using flattened row-major logical indexing.</summary>
-    public T this[long index] => *(T*)((byte*)data +
-        checked((nint)TensorLayout.Offset(shape, strides, index, Length)));
+    public T this[long index] => strided
+        ? TensorLayout.ReadStrided(data, index, Length, shape, strides)
+        : *TensorLayout.ContiguousAddress(data, index, Length);
 
     /// <summary>Borrow contiguous elements as a span. Strided layouts and counts above int32 are rejected.</summary>
     public ReadOnlySpan<T> AsSpan()
     {
-        if (!TensorLayout.IsContiguous(shape, strides, sizeof(T), Length))
+        if (strided)
             throw new InvalidOperationException("A strided view cannot be represented by a contiguous span.");
         return new ReadOnlySpan<T>(data, checked((int)Length));
     }

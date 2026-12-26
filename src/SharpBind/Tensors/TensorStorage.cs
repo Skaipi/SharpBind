@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SharpBind.Interop;
 
 namespace SharpBind;
@@ -13,9 +14,9 @@ internal unsafe class TensorStorage<T> : ITensorStorage where T : unmanaged
     private readonly TensorDescriptor descriptor;
     private int references = 1;
 
-    internal TensorStorage(TensorDescriptor descriptor)
+    internal TensorStorage(TensorDescriptor descriptor, bool requireWritable = false)
     {
-        Length = TensorDescriptorValidation.Validate<T>(&descriptor, false);
+        Length = TensorDescriptorValidation.Validate<T>(&descriptor, requireWritable);
         if (descriptor.Lease == null || descriptor.Release == null)
             throw new ArgumentException("An owned tensor requires a storage token and release function.");
         // Snapshot metadata so managed handles do not depend on the caller's descriptor
@@ -23,7 +24,7 @@ internal unsafe class TensorStorage<T> : ITensorStorage where T : unmanaged
         Shape = new ReadOnlySpan<long>(descriptor.Shape, descriptor.Rank).ToArray();
         Strides = new ReadOnlySpan<long>(descriptor.Strides, descriptor.Rank).ToArray();
         IsContiguous = TensorLayout.IsContiguous(Shape, Strides, sizeof(T), Length);
-        this.descriptor = descriptor;
+        this.descriptor = descriptor; // This is a struct copy
     }
 
     internal long Length { get; }
@@ -52,13 +53,22 @@ internal unsafe class TensorStorage<T> : ITensorStorage where T : unmanaged
 
     internal TensorDescriptor Export() => TensorMemory.Export(descriptor, this, Shape, Strides);
 
-    internal ReadOnlyTensorView<T> ReadView() => new(Data, Length, Shape, Strides);
+    // Keep conversion of the metadata arrays to spans out of the contiguous indexer.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal T ReadStrided(long index) => TensorLayout.ReadStrided(Data, index, Length, Shape, Strides);
+
+    internal ReadOnlyTensorView<T> ReadView() => new(Data, Length, Shape, Strides, IsContiguous);
 
     internal TensorView<T> WriteView()
     {
+        CheckWritable();
+        return new(Data, Length, Shape);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void CheckWritable()
+    {
         if (IsReadOnly) throw new InvalidOperationException("Read-only tensor.");
         if (!IsContiguous) throw new InvalidOperationException("Writable views require contiguous, non-overlapping storage.");
-
-        return new(Data, Length, Shape);
     }
 }

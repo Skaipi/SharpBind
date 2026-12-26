@@ -20,7 +20,8 @@ internal static class TypeMapping
 
     public static BindingType Map(Type type, bool isResult) => Map(type, isResult, null);
 
-    public static BindingType Map(NullabilityInfo info, bool isResult) => Map(info.Type, isResult, info);
+    public static BindingType Map(NullabilityInfo info, bool isResult, bool requireWritable = false) =>
+        Map(info.Type, isResult, info, requireWritable);
 
     private static NullabilityState Nullability(NullabilityInfo? info, bool isResult)
     {
@@ -28,8 +29,11 @@ internal static class TypeMapping
         return isResult ? info.ReadState : info.WriteState;
     }
 
-    private static BindingType Map(Type type, bool isResult, NullabilityInfo? info)
+    private static BindingType Map(Type type, bool isResult, NullabilityInfo? info, bool requireWritable = false)
     {
+        if (requireWritable && (!type.IsGenericType || type.GetGenericTypeDefinition().FullName != TensorName))
+            throw new BindingValidationException("[WritableTensor] can only be applied to a Tensor<T> parameter.");
+
         var state = Nullability(info, isResult);
         bool nullable = !type.IsValueType && state != NullabilityState.NotNull;
 
@@ -40,7 +44,7 @@ internal static class TypeMapping
             {
                 if (state == NullabilityState.Nullable)
                     throw new NotSupportedException("Tensor owners must be non-null.");
-                return MapTensor(type, definition, isResult);
+                return MapTensor(type, definition, isResult, requireWritable);
             }
 
             if (CollectionType(definition) is { } collection)
@@ -113,7 +117,7 @@ internal static class TypeMapping
         return new BindingType(kind, nullable, representation, construction, item, key);
     }
 
-    private static BindingType MapTensor(Type type, string definition, bool isResult)
+    private static BindingType MapTensor(Type type, string definition, bool isResult, bool requireWritable)
     {
         var isOwner = definition == TensorName;
 
@@ -126,7 +130,7 @@ internal static class TypeMapping
         var element = Map(type.GetGenericArguments()[0], isResult: false);
         EnsureNumericScalar(element, "Tensor elements");
 
-        var access = definition == TensorViewName
+        var access = definition == TensorViewName || requireWritable
             ? TensorAccess.Writable
             : TensorAccess.ReadOnly;
 

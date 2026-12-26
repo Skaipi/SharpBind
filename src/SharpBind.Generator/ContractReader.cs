@@ -135,7 +135,7 @@ internal static class ContractReader
     {
         string source = parameter.Name ?? "arg" + index;
         var info = new NullabilityInfoContext().Create(parameter);
-        var type = TypeMapping.Map(info, isResult: false);
+        var type = TypeMapping.Map(info, isResult: false, requireWritable: AnnotationReader.RequiresWritableTensor(parameter));
         return new(PythonNames.Parameter(source), "a" + index, source, type,
             parameter.HasDefaultValue, ContractValidator.Default(parameter, type));
     }

@@ -3,7 +3,14 @@ namespace SharpBind;
 /// <summary>Checked shape, stride, and logical-index calculations independent of native descriptors.</summary>
 internal static class TensorLayout
 {
-    internal static long Offset(ReadOnlySpan<long> shape, ReadOnlySpan<long> strides, long index, long count)
+    internal static unsafe T* ContiguousAddress<T>(T* data, long index, long count) where T : unmanaged
+    {
+        if ((ulong)index >= (ulong)count) throw new IndexOutOfRangeException();
+        return data + index;
+    }
+
+    internal static unsafe T ReadStrided<T>(T* data, long index, long count,
+        ReadOnlySpan<long> shape, ReadOnlySpan<long> strides) where T : unmanaged
     {
         if ((ulong)index >= (ulong)count) throw new IndexOutOfRangeException();
 
@@ -15,13 +22,12 @@ internal static class TensorLayout
             offset = checked(offset + index % shape[i] * strides[i]);
             index /= shape[i];
         }
-        return offset;
+        return *(T*)((byte*)data + checked((nint)offset));
     }
 
     internal static bool IsContiguous(ReadOnlySpan<long> shape, ReadOnlySpan<long> strides, int itemsize, long length)
     {
         // Empty tensors touch no storage; singleton axes never advance an address.
-        // Neither imposes a stride constraint on an otherwise contiguous layout.
         if (length == 0) return true;
 
         long expected = itemsize;

@@ -98,6 +98,7 @@ size and offset arithmetic.
 | `ReadOnlyTensorView<T>` | Read strided, transposed or reversed data | Borrowed for the call |
 | `TensorView<T>` | Write to writable, C-contiguous data | Borrowed for the call |
 | `Tensor<T>` input | Read strided data, write only to writable C-contiguous data | The binding disposes the input handle at call exit. Use `Retain()` to keep another handle. |
+| `[WritableTensor] Tensor<T>` input | Requires writable C-contiguous data at binding entry | Same retention and disposal rules as `Tensor<T>` |
 | `Tensor<T>` result | The returned array reflects the storage's access flags | Ownership of the returned handle transfers to Python. Views keep storage alive. |
 
 See [tensor ownership in C#](tensors.md) for retention, memory access and

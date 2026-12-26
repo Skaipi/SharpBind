@@ -64,7 +64,10 @@ internal class NativeEmitter(ExportClass[] classes)
                 // Every acquired argument is released on all exits, including later argument failures.
                 // Application code calls Retain() for any reference it needs beyond this invocation.
                 foreach (var argument in method.Arguments.Where(a => a.Type.IsTensorOwner))
-                    code.Line($"using var {argument.NativeName}Tensor = TensorInterop.Acquire<{argument.Type.NativeTypeName}>({argument.NativeName});");
+                {
+                    var acquire = argument.Type.Logical.Access == TensorAccess.Writable ? "AcquireWritable" : "Acquire";
+                    code.Line($"using var {argument.NativeName}Tensor = TensorInterop.{acquire}<{argument.Type.NativeTypeName}>({argument.NativeName});");
+                }
 
                 EmitInvocation(cls, method);
                 code.Line("return 0;");

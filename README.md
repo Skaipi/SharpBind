@@ -70,6 +70,8 @@ managed instance. The array still belongs to Python.
 | Read access to a slice, transpose or reversed array | `ReadOnlyTensorView<T>` |
 | In-place updates to contiguous storage | `TensorView<T>` |
 | A shared array result or storage retained across calls | `Tensor<T>` |
+| Retained input that must support in-place updates | `[WritableTensor] Tensor<T>` |
+
 
 SharpBind supports synchronous static methods, stateful classes and named
 specializations of generic classes. Exported code must be Native AOT-compatible.

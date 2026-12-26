@@ -8,7 +8,7 @@ Python, private runtime and compiled library work together.
 
 ## Build and test
 
-Use the .NET 10 SDK for repository development, conventional 64-bit CPython
+Use the .NET 11 SDK for repository development, conventional 64-bit CPython
 3.11–3.14 with development headers, a C compiler and the
 [Native AOT prerequisites](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/)
 for your host. Consumer bridge projects support .NET 9 and later.

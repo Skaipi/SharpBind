@@ -9,6 +9,94 @@ namespace SharpBind.Tests;
 public class TensorLeaseTests
 {
     [TestMethod]
+    public void ParallelWorkersCanPartitionWritesAndUseAtomicsOnSharedElements()
+    {
+        const int rows = 16, columns = 4096;
+        using var source = Tensor<long>.Allocate(rows, columns);
+        using var data = source.Retain();
+        source.Dispose();
+        using var counters = Tensor<long>.Allocate(1);
+
+        Parallel.For(0, rows, row =>
+        {
+            long start = row * columns;
+            var view = data.AsWritableView();
+            var shared = counters.AsWritableView();
+            for (long i = start; i < start + columns; i++)
+            {
+                data[i] = i;
+                view[i]++;
+                Interlocked.Increment(ref shared[0]);
+            }
+        });
+
+        Assert.AreEqual(data.Length, counters[0]);
+        var read = data.AsReadOnlyView();
+        for (long i = 0; i < data.Length; i++)
+            Assert.AreEqual(i + 1, read[i]);
+
+        long[] sums = new long[4];
+        Parallel.For(0, sums.Length, worker =>
+        {
+            long total = 0;
+            for (long i = 0; i < data.Length; i++) total += data[i];
+            sums[worker] = total;
+        });
+        foreach (long sum in sums) Assert.AreEqual(data.Length * (data.Length + 1) / 2, sum);
+    }
+
+    [TestMethod]
+    public unsafe void BorrowedViewsFollowSignedStridesAndLongLogicalIndices()
+    {
+        double* data = stackalloc double[] { 1, 2, 3 };
+        long* shape = stackalloc long[] { (long)int.MaxValue + 1, 3 };
+        long* strides = stackalloc long[] { 0, -8 };
+        int references = 1;
+        var descriptor = Descriptor(data + 2, shape, strides, &references);
+        using var tensor = TensorInterop.Acquire<double>(&descriptor);
+        var view = tensor.AsReadOnlyView();
+        Assert.AreEqual(3.0, tensor[0]);
+        Assert.AreEqual(2.0, tensor[tensor.Length - 2]);
+        Assert.AreEqual(1.0, view[view.Length - 1]);
+        Assert.ThrowsException<IndexOutOfRangeException>(() => _ = tensor[tensor.Length]);
+        Assert.ThrowsException<IndexOutOfRangeException>(() => _ = tensor.AsReadOnlyView()[-1]);
+        Assert.ThrowsException<InvalidOperationException>(() => tensor.AsReadOnlyView().AsSpan());
+        Assert.ThrowsException<InvalidOperationException>(() => tensor.AsWritableView());
+        Assert.ThrowsException<InvalidOperationException>(() => tensor[0] = 4);
+        Assert.ThrowsException<InvalidOperationException>(() => tensor.Write(Fixture.Tensors.Increment));
+        tensor.Dispose();
+        Assert.AreEqual(1, references);
+    }
+
+    [TestMethod]
+    public unsafe void WritableAcquisitionRejectsInvalidStorageBeforeTakingOwnership()
+    {
+        double* data = stackalloc double[] { 1, 2, 3, 4 };
+        long* shape = stackalloc long[] { 2, 2 };
+        long* strides = stackalloc long[] { 16, 8 };
+        int references = 1;
+        var descriptor = Descriptor(data, shape, strides, &references);
+        var pointer = &descriptor;
+        descriptor.Flags = 0;
+        Assert.ThrowsException<ArgumentException>(() => TensorInterop.AcquireWritable<double>(pointer));
+        descriptor.Flags = 1;
+        strides[0] = 0;
+        Assert.ThrowsException<ArgumentException>(() => TensorInterop.AcquireWritable<double>(pointer));
+        Assert.IsTrue(descriptor.Lease != null && descriptor.Release != null);
+        Assert.AreEqual(2, references);
+
+        strides[0] = 16;
+        using (var tensor = TensorInterop.AcquireWritable<double>(pointer))
+        {
+            Assert.IsTrue(descriptor.Lease == null && descriptor.Release == null);
+            tensor.AsWritableView().AsSpan()[3] = 9;
+            Assert.AreEqual(9.0, data[3]);
+            Assert.AreEqual(9.0, tensor.AsReadOnlyView()[3]);
+        }
+        Assert.AreEqual(1, references);
+    }
+
+    [TestMethod]
     public unsafe void ConcurrentRetainAndDisposeDoNotInvalidateIndependentHandles()
     {
         double* data = stackalloc double[] { 3 };
@@ -63,6 +151,29 @@ public class TensorLeaseTests
         second.Dispose();
         second.Dispose();
         Assert.AreEqual(1, references);
+    }
+
+    [TestMethod]
+    public void RepeatedCallbacksDoNotAllocateHandlesPerCall()
+    {
+        using var data = Tensor<double>.Allocate(1);
+        TensorReader<double, double> read = static view => view[0];
+        TensorWriter<double> write = static view => view[0]++;
+        data.Write(write);
+        Assert.AreEqual(1.0, data.Read(read));
+
+        const int iterations = 4096;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        double result = 0;
+        for (int i = 0; i < iterations; i++)
+        {
+            data.Write(write);
+            result = data.Read(read);
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.AreEqual(iterations + 1.0, result);
+        // Allow one-off runtime initialization but less than one byte per iteration.
+        Assert.IsTrue(allocated < iterations, $"Allocated {allocated} bytes for {iterations} callback pairs.");
     }
 
     [TestMethod]
@@ -153,6 +264,10 @@ public class TensorLeaseTests
         using (var oversized = TensorInterop.Acquire<double>(&descriptor))
         {
             Assert.ThrowsException<OverflowException>(() => _ = oversized.Memory);
+            Assert.AreEqual(shape[0], oversized.AsReadOnlyView().Length);
+            Assert.AreEqual(shape[0], oversized.AsWritableView().Length);
+            Assert.ThrowsException<OverflowException>(() => oversized.AsReadOnlyView().AsSpan());
+            Assert.ThrowsException<OverflowException>(() => oversized.AsWritableView().AsSpan());
             Assert.AreEqual(2, references);
         }
         Assert.AreEqual(1, references);
@@ -211,6 +326,8 @@ public class TensorLeaseTests
         using var retained = input.Retain();
         var output = TensorInterop.Detach(input);
         Assert.IsTrue(input.IsDisposed);
+        Assert.ThrowsException<ObjectDisposedException>(() => input.AsReadOnlyView());
+        Assert.ThrowsException<ObjectDisposedException>(() => input.AsWritableView());
         Assert.AreEqual(4L, input.Length);
         using var roundTrip = TensorInterop.Acquire<double>(&output);
         Assert.IsTrue(output.Lease == null && output.Release == null);

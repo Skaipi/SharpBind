@@ -3,8 +3,10 @@
 import array
 import ctypes as ct
 import gc
+import threading
 import unittest
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import sharpbind_fixture as fixture
@@ -25,6 +27,49 @@ class TensorLeaseTests(unittest.TestCase):
         _buffer.collect_leases()
         self.assertEqual(_buffer.lease_counters(), self.leases)
         self.assertEqual(_buffer.counters(), self.owners)
+
+    def test_parallel_requests_share_and_partition_a_retained_array(self):
+        size = 65536
+        values = np.ones((4, size), dtype=np.float64)
+        expected = np.arange(1, 5, dtype=np.float64)
+        start = threading.Barrier(4, timeout=10)
+
+        def scale(row):
+            start.wait()
+            dataset.scale(row * size, size, row + 1)
+
+        def scan():
+            start.wait()
+            return dataset.sum()
+
+        with fixture.WritableDataset(values) as dataset:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(scale, range(4)))
+                np.testing.assert_array_equal(
+                    values, np.broadcast_to(expected[:, None], values.shape)
+                )
+                del values
+                calls = [pool.submit(scan) for _ in range(4)]
+                for call in calls:
+                    self.assertEqual(call.result(timeout=10), expected.sum() * size)
+
+    def test_writable_owner_requires_writable_contiguous_input(self):
+        values = np.arange(8, dtype=np.float64)
+        readonly = values.view()
+        readonly.flags.writeable = False
+        for invalid in (readonly, values[::2], values[::-1]):
+            with self.assertRaises(BufferError):
+                fixture.WritableDataset(invalid)
+            with fixture.RetainedDataset(invalid) as dataset:
+                self.assertEqual(dataset.sum(), invalid.sum())
+
+        buffer = array.array("d", [1, 2, 3])
+        with fixture.WritableDataset(buffer) as dataset:
+            dataset.scale(0, 3, 2.0)
+            self.assertEqual(list(buffer), [2, 4, 6])
+            with self.assertRaises(BufferError):
+                buffer.append(4)
+        buffer.append(4)
 
     def test_retained_owner_survives_python_array_collection(self):
         active, released = fixture.Tensors.active(), fixture.Tensors.released()

@@ -9,6 +9,9 @@ internal static class AnnotationReader
 {
     private const string AttributeName = "SharpBind.PythonExportAttribute";
 
+    internal static bool RequiresWritableTensor(ParameterInfo parameter) =>
+        parameter.GetCustomAttributesData().Any(attribute => attribute.AttributeType.FullName == "SharpBind.WritableTensorAttribute");
+
     internal static ExportAnnotation? Read(MemberInfo member)
     {
         var annotations = ReadAll(member);

@@ -10,6 +10,7 @@ its contents from changes through another reference.
 | Read during a call, including strided input | `ReadOnlyTensorView<T>` | The call ends the borrow |
 | Update contiguous elements in place | `TensorView<T>` | The call ends the borrow |
 | Keep a reference beyond a call | `Tensor<T>` parameter | The binding disposes the parameter. Your code disposes each retained handle. |
+| Require writable contiguous input and keep it across calls | `[WritableTensor] Tensor<T>` parameter | Same ownership rules as `Tensor<T>` |
 | Return shared storage | `Tensor<T>` result | Python takes the returned handle's storage reference |
 
 If the method needs its own copy of a one-dimensional input, use `T[]`.
@@ -46,7 +47,7 @@ using System;
 using SharpBind;
 
 /// <summary>A dataset that shares the caller's storage.</summary>
-[PythonExport]
+[PythonExport(ConcurrentCalls = true)]
 public sealed class Dataset : IDisposable
 {
     private readonly Tensor<double> values;
@@ -58,13 +59,13 @@ public sealed class Dataset : IDisposable
 
     /// <summary>Sum the current values in logical order.</summary>
     [PythonExport]
-    public double Sum() => values.Read(view =>
+    public double Sum()
     {
         double total = 0;
-        for (long i = 0; i < view.Length; i++)
-            total += view[i];
+        for (long i = 0; i < values.Length; i++)
+            total += values[i];
         return total;
-    });
+    }
 
     /// <summary>Release the dataset's storage reference.</summary>
     public void Dispose() => values.Dispose();
@@ -90,11 +91,23 @@ concurrently modifying the storage while any user still relies on it.
 
 ## Read, write, and borrow memory
 
-Each `Read(...)` or `Write(...)` callback holds a temporary reference for
-its entire execution. Concurrent disposal of the original handle cannot
-invalidate the callback's view. The view and any spans derived from it
-expire at callback exit. Reading supports strided storage. Writing through
-the indexer or `Write(...)` requires writable C-contiguous storage.
+Once a `Read(...)` or `Write(...)` callback starts, disposal of the original
+handle cannot invalidate the callback's view. If the handle closes first,
+acquisition throws `ObjectDisposedException`. The view and any spans derived
+from it expire at callback exit. Callbacks can run concurrently and give no
+exclusive access to the data.
+
+For example, to allow a managed caller to dispose `values` while a scan is
+running, implement `Sum` with a single callback around the loop.
+
+```csharp
+public double Sum() => values.Read(static view =>
+{
+    double total = 0;
+    for (long i = 0; i < view.Length; i++) total += view[i];
+    return total;
+});
+```
 
 `tensor.Memory` provides a sliceable `ReadOnlyMemory<T>` for contiguous
 storage of at most `int.MaxValue` elements. It borrows from that specific

@@ -9,6 +9,10 @@ public static unsafe class TensorInterop
     /// <summary>Consume one owned descriptor. Its ownership fields are cleared only on successful adoption.</summary>
     public static Tensor<T> Acquire<T>(TensorDescriptor* descriptor) where T : unmanaged => Tensor<T>.Acquire(descriptor);
 
+    /// <summary>Require writable C-contiguous storage before consuming an owned descriptor.</summary>
+    public static Tensor<T> AcquireWritable<T>(TensorDescriptor* descriptor) where T : unmanaged =>
+        Tensor<T>.Acquire(descriptor, requireWritable: true);
+
     /// <summary>Validates borrowed metadata whose owner lives for the entire synchronous call.</summary>
     public static ReadOnlyTensorView<T> ReadOnlyView<T>(TensorDescriptor* descriptor) where T : unmanaged
     {

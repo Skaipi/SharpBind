@@ -21,14 +21,7 @@ public readonly unsafe ref struct TensorView<T> where T : unmanaged
     public ReadOnlySpan<long> Shape => shape;
 
     /// <summary>Access a contiguous element for this view's lifetime.</summary>
-    public ref T this[long index]
-    {
-        get
-        {
-            if ((ulong)index >= (ulong)Length) throw new IndexOutOfRangeException();
-            return ref data[index];
-        }
-    }
+    public ref T this[long index] => ref *TensorLayout.ContiguousAddress(data, index, Length);
 
     /// <summary>Borrow the elements as a span. Throws if the count exceeds the span's int32 limit.</summary>
     public Span<T> AsSpan() => new(data, checked((int)Length));

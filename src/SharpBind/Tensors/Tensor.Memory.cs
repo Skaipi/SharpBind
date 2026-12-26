@@ -4,22 +4,23 @@ namespace SharpBind;
 
 public unsafe partial class Tensor<T>
 {
-    private TensorMemoryManager? memoryManager;
+    private volatile TensorMemoryManager? memoryManager;
 
     /// <summary>Borrow contiguous elements without creating another storage reference.</summary>
-    /// <remarks>Keep this handle alive and undisposed while using its memory or spans.
-    /// Retain a separate handle before storing memory beyond an exported call.</remarks>
-    public ReadOnlyMemory<T> Memory
+    /// <remarks>
+    /// Keep this handle alive and undisposed while using its memory or spans.
+    /// Retain a separate handle before storing memory beyond an exported call.
+    /// </remarks>
+    public ReadOnlyMemory<T> Memory => (memoryManager ?? InitializeMemoryManager()).Memory;
+
+    private TensorMemoryManager InitializeMemoryManager()
     {
-        get
+        lock (gate)
         {
-            lock (gate)
-            {
-                var owner = GetStorage();
-                if (!owner.IsContiguous)
-                    throw new InvalidOperationException("Strided storage cannot be represented by contiguous memory.");
-                return (memoryManager ??= new TensorMemoryManager(this, checked((int)owner.Length))).Memory;
-            }
+            var owner = GetStorage();
+            if (!owner.IsContiguous)
+                throw new InvalidOperationException("Strided storage cannot be represented by contiguous memory.");
+            return memoryManager ??= new TensorMemoryManager(this, checked((int)owner.Length));
         }
     }
 
@@ -30,6 +31,7 @@ public unsafe partial class Tensor<T>
     public static Tensor<T> FromArray(T[] values, bool readOnly = false)
     {
         ArgumentNullException.ThrowIfNull(values);
+
         var result = new Tensor<T>(TensorMemory.Allocate<T>([values.LongLength], !readOnly));
         values.AsSpan().CopyTo(new Span<T>(result.GetStorage().Data, values.Length));
         return result;
@@ -37,10 +39,7 @@ public unsafe partial class Tensor<T>
 
     private class TensorMemoryManager(Tensor<T> tensor, int length) : MemoryManager<T>
     {
-        public override Span<T> GetSpan()
-        {
-            lock (tensor.gate) return new Span<T>(tensor.GetStorage().Data, length);
-        }
+        public override Span<T> GetSpan() => new(tensor.GetStorage().Data, length);
 
         public override MemoryHandle Pin(int elementIndex = 0)
         {

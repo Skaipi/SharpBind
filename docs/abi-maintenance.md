@@ -138,8 +138,10 @@ dimensions alone would overflow. An empty tensor needs no data pointer.
 The exporter remains responsible for a live allocation covering every
 reachable element.
 
-A writable view requires writable C-contiguous storage. For nonempty tensors,
-a singleton axis places no restriction on the contiguous stride beyond the
+A writable view and a `[WritableTensor]` owner parameter both require
+writable C-contiguous storage. The latter combines schema access `writable`
+with lifetime `retainable`. Validate before consuming the lease.
+For nonempty tensors, a singleton axis places no restriction on the stride beyond the
 general stride checks. Read access can use negative or zero strides. Keep
 the C adapter and managed validation consistent on these cases.
 

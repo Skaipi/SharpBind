@@ -15,6 +15,9 @@ public class TensorOwnershipTests
         using (var tensor = Tensor<double>.Allocate(long.MaxValue, 2, 0))
         {
             Assert.ThrowsException<IndexOutOfRangeException>(() => _ = tensor[0]);
+            Assert.IsTrue(tensor.AsReadOnlyView().AsSpan().IsEmpty);
+            Assert.IsTrue(tensor.AsWritableView().AsSpan().IsEmpty);
+            Assert.ThrowsException<IndexOutOfRangeException>(() => tensor[0] = 1);
             Assert.AreEqual(before + 1, TensorMemory.ActiveAllocations);
         }
         Assert.AreEqual(before, TensorMemory.ActiveAllocations);
@@ -26,6 +29,8 @@ public class TensorOwnershipTests
         long before = TensorMemory.ActiveAllocations;
         var tensor = Tensor<double>.FromArray([1, 2], readOnly: true);
         Assert.AreEqual(2, tensor[1]);
+        Assert.AreEqual(2, tensor.AsReadOnlyView()[1]);
+        Assert.ThrowsException<InvalidOperationException>(() => tensor.AsWritableView());
         Assert.ThrowsException<InvalidOperationException>(() => tensor[0] = 3);
         Assert.ThrowsException<IndexOutOfRangeException>(() => _ = tensor[-1]);
         Assert.ThrowsException<IndexOutOfRangeException>(() => _ = tensor[2]);
@@ -33,6 +38,9 @@ public class TensorOwnershipTests
         tensor.Dispose();
         tensor.Dispose(); // Second dispose should cause no harm
         Assert.ThrowsException<ObjectDisposedException>(() => _ = tensor[0]);
+        Assert.ThrowsException<ObjectDisposedException>(() => tensor[0] = 1);
+        Assert.ThrowsException<ObjectDisposedException>(() => tensor.AsReadOnlyView());
+        Assert.ThrowsException<ObjectDisposedException>(() => tensor.AsWritableView());
         Assert.AreEqual(before, TensorMemory.ActiveAllocations);
     }
 

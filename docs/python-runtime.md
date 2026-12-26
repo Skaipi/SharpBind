@@ -91,6 +91,7 @@ Use the C# type or the library's documentation to identify the contract.
 | `ReadOnlyTensorView<T>` | Read access to your storage during the call | Slices, transposes and reversed arrays are supported. |
 | `TensorView<T>` | Write access during the call | Updates affect the original writable C-contiguous array. |
 | `Tensor<T>` | A storage handle the method may retain | The library can keep the storage alive after the call. |
+| `[WritableTensor] Tensor<T>` | A retainable handle to writable C-contiguous storage | In-place changes can continue after the call. |
 
 ### Pass a copied vector
 
@@ -130,8 +131,9 @@ directly, pass `source` to the method.
 | Read-only or unaligned storage | Make an aligned writable copy with `values.copy(order="C")` for a NumPy array. |
 
 Preparing storage can allocate a copy. Keep the array you actually pass.
-Avoid resizing or concurrently modifying shared storage, including through
-aliases. A read-only view limits what the method can do through that view.
+Keep the allocation and layout stable. Coordinate overlapping reads and
+writes across all aliases. A read-only view limits
+what the method can do through that view.
 Another reference may still change the same bytes.
 
 ## Work with returned arrays

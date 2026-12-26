@@ -3,6 +3,43 @@ using SharpBind;
 
 namespace SharpBind.Fixture;
 
+/// <summary>Parallel requests over a retained writable array. The caller partitions writes.</summary>
+[PythonExport(ConcurrentCalls = true)]
+public sealed class WritableDataset : IDisposable
+{
+    private readonly Tensor<double> values;
+
+    /// <summary>Keep the original writable buffer until the dataset closes.</summary>
+    /// <param name="input">Writable C-contiguous float64 storage.</param>
+    [PythonExport]
+    public WritableDataset([WritableTensor] Tensor<double> input) => values = input.Retain();
+
+    /// <summary>Sum the retained elements. Finish all writes before calling.</summary>
+    [PythonExport]
+    public double Sum()
+    {
+        double result = 0;
+        for (long i = 0; i < values.Length; i++) result += values[i];
+        return result;
+    }
+
+    /// <summary>Scale a range in place. Concurrent callers must use disjoint ranges.</summary>
+    /// <param name="start">First flattened index.</param>
+    /// <param name="count">Number of elements.</param>
+    /// <param name="factor">Scale factor.</param>
+    [PythonExport]
+    public void Scale(long start, long count, double factor)
+    {
+        if (start < 0 || count < 0 || start > values.Length - count)
+            throw new ArgumentOutOfRangeException();
+        var view = values.AsWritableView();
+        for (long i = start; i < start + count; i++) view[i] *= factor;
+        GC.KeepAlive(values);
+    }
+
+    public void Dispose() => values.Dispose();
+}
+
 /// <summary>A data structure retaining shared tensor storage until disposal.</summary>
 [PythonExport]
 public sealed class RetainedDataset : IDisposable

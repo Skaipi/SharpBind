@@ -25,6 +25,23 @@ public class ContractTests
     }
     private string Read(string file) => File.ReadAllText(Path.Combine(directory, file));
 
+    [TestMethod]
+    public void WritableTensorChangesAccessAndPreservesOwnership()
+    {
+        Generate(strict: true);
+        using var schema = JsonDocument.Parse(Read("bindings.json"));
+        foreach (var (name, access) in new[] { ("WritableDataset", "writable"), ("RetainedDataset", "read_only") })
+        {
+            var cls = schema.RootElement.GetProperty("classes").EnumerateArray()
+                .Single(c => c.GetProperty("name").GetString() == name);
+            var constructor = cls.GetProperty("methods").EnumerateArray().Single(m => m.GetProperty("constructor").GetBoolean());
+            var type = constructor.GetProperty("arguments")[0].GetProperty("type");
+            Assert.AreEqual(access, type.GetProperty("access").GetString());
+            Assert.AreEqual("retainable", type.GetProperty("lifetime").GetString());
+        }
+        StringAssert.Contains(Read("NativeExports.g.cs"), "using var a0Tensor = TensorInterop.AcquireWritable<double>(a0);");
+    }
+
     [DataTestMethod]
     [DataRow(typeof(void), "void", "void", "void", "void", "void")]
     [DataRow(typeof(string), "string", "byte", "uint8_t", "c_uint8", "uint8")]
