@@ -38,9 +38,6 @@ for a complete declaration.
 Apply `[WritableTensor]` to a `Tensor<T>` parameter of an exported method or
 constructor when it requires writable C-contiguous storage. The generated
 binding requests write access and validates the layout before invocation.
-The parameter remains retainable. The generator rejects this attribute on
-other parameter types. See [parallel requests](../tensors.md#coordinate-parallel-requests)
-for a dataset that shares writable storage.
 
 ## Name resolution
 
