@@ -32,7 +32,7 @@ def project_metadata(project):
         return tomllib.load(source)["project"]
 
 
-def inspect_wheel(wheel, target, project, temporary_export=False):
+def inspect_wheel(wheel, target, project, temporary_export=False, dispatch=False):
     expected = project_metadata(project)
     with zipfile.ZipFile(wheel) as archive:
         names = set(archive.namelist())
@@ -45,8 +45,20 @@ def inspect_wheel(wheel, target, project, temporary_export=False):
             "sharpbind_fixture/py.typed",
             native_library,
         }
-
         assert required <= names
+
+        expected_native = {native_library}
+        if dispatch:
+            expected_native.update(
+                f"sharpbind_fixture/_native/{target.rid}/NativeFixture.{target.cpu_profile}{part}{target.suffix}"
+                for part in ("", ".probe")
+            )
+        assert {name for name in names if "/_native/" in name} == expected_native
+        assert {name for name in names if "/_bindings" in name} == {
+            "sharpbind_fixture/_bindings.py",
+            "sharpbind_fixture/_bindings.pyi",
+        }
+
         (metadata_root,) = {
             name.rsplit("/", 1)[0]
             for name in names
@@ -91,7 +103,9 @@ def inspect_wheel(wheel, target, project, temporary_export=False):
         ), "The CPython adapter must be bundled."
 
         bindings = archive.read("sharpbind_fixture/_bindings.py").decode()
-        assert ("temporary_value" in bindings) == temporary_export
+        stubs = archive.read("sharpbind_fixture/_bindings.pyi").decode()
+        for text in (bindings, stubs):
+            assert ("temporary_value" in text) == temporary_export
         assert not any(
             name.endswith((".exe", ".pdb", ".cs", ".csproj", ".pyc")) for name in names
         )
@@ -124,6 +138,8 @@ def install_template(workspace):
             "build/python/package.py",
             "build/python/sharpbind_pack/release.py",
             "build/python/sharpbind_pack/wheel.py",
+            "build/native/x86-64-v3.c",
+            "build/native/apple-m5.c",
             "python/common-runtime/native/adapter.c",
             "python/common-runtime/src/sharpbind_runtime/_result.py",
         } <= set(archive.namelist())
@@ -229,12 +245,35 @@ def create_source_project(workspace):
     return project
 
 
-def build_fixture(project, environment, *, temporary_export=False):
+def check_native_compilations(bridge):
+    """Compare the SDK's actual compiler inputs and exported symbol lists."""
+    target = current_target()
+    (native,) = (bridge.parent / "obj/Release").glob(f"*/{target.rid}/native")
+    optimized = native / target.cpu_profile
+    portable_args, optimized_args = [
+        (path / "NativeFixture.ilc.rsp").read_text(encoding="utf-8-sig").splitlines()
+        for path in (native, optimized)
+    ]
+    assert portable_args[0] == optimized_args[0]
+    assert not any("--instruction-set" in arg for arg in portable_args)
+    assert [arg for arg in optimized_args if "--instruction-set" in arg] == [
+        f"--instruction-set:{target.cpu_profile}"
+    ]
+    exports = (
+        "NativeFixture.def" if target.rid == "win-x64" else "NativeFixture.exports"
+    )
+    assert (native / exports).read_bytes() == (optimized / exports).read_bytes()
+
+
+def build_fixture(project, environment, *, temporary_export=False, dispatch=False):
+    target = current_target()
     native_project = project / "native/NativeFixture.csproj"
     project_arguments = []
     if not native_project.exists():
         native_project = ROOT / "tests/NativeFixture/NativeFixture.csproj"
         project_arguments.append(f"-p:SharpBindPythonProject={project}")
+    if dispatch:
+        project_arguments.append(f"-p:SharpBindCpuDispatch={target.cpu_profile}")
     run(
         "dotnet",
         "msbuild",
@@ -249,7 +288,7 @@ def build_fixture(project, environment, *, temporary_export=False):
         env=environment,
     )
     (wheel,) = (project / "dist").glob("sharpbind_fixture-*.whl")
-    inspect_wheel(wheel, current_target(), project, temporary_export=temporary_export)
+    inspect_wheel(wheel, target, project, temporary_export, dispatch)
     return wheel
 
 
@@ -276,9 +315,21 @@ public static class TemporaryExports {
     )
     handwritten = facade.read_bytes()
     (managed / "Exports.cs").write_text(exports + temporary_export, encoding="utf-8")
-    build_fixture(project, environment, temporary_export=True)
+    build_fixture(project, environment, temporary_export=True, dispatch=True)
     (managed / "Exports.cs").write_text(exports, encoding="utf-8")
     wheel = build_fixture(project, environment)
+    # Re-enable dispatch on the same project after removing an export.
+    with zipfile.ZipFile(wheel) as archive:
+        contract = {
+            name: archive.read(name)
+            for name in archive.namelist()
+            if "/_bindings" in name
+        }
+    wheel = build_fixture(project, environment, dispatch=True)
+    check_native_compilations(project / "native/NativeFixture.csproj")
+    with zipfile.ZipFile(wheel) as archive:
+        for name, content in contract.items():
+            assert archive.read(name) == content
     assert facade.read_bytes() == handwritten
     assert not (facade.parent / "_bindings.py").exists()
     return wheel
@@ -370,9 +421,12 @@ def build_scalar(workspace, wheels, full):
         "../../ScalarManaged/ScalarManaged.csproj"
     )
     properties.find("SharpBindPythonProject").text = ".."
+    target = current_target()
+    ET.SubElement(properties, "SharpBindCpuDispatch").text = target.cpu_profile
     if not full:
         properties.find("SharpBindGeneratorPath").text = (
-            ROOT / "src/SharpBind.Generator/bin/$(Configuration)/$(TargetFramework)/SharpBind.Generator.dll"
+            ROOT
+            / "src/SharpBind.Generator/bin/$(Configuration)/$(TargetFramework)/SharpBind.Generator.dll"
         ).as_posix()
         for imported in tree.getroot().findall("Import"):
             imported.set("Project", (ROOT / "build/SharpBind.targets").as_posix())
@@ -399,6 +453,8 @@ def build_scalar(workspace, wheels, full):
         )
         assert not metadata.get_all("Requires-Dist", [])
         assert b"numpy" not in archive.read("sharpbind_scalar/_bindings.py")
+        variant = target.library_name(f"ScalarNative.{target.cpu_profile}")
+        assert f"sharpbind_scalar/_native/{target.rid}/{variant}" in archive.namelist()
     shutil.copy2(wheel, wheels / wheel.name)
 
 
@@ -454,7 +510,11 @@ def main():
     if full:
         wheel = build_template_fixture(workspace, environment)
     else:
-        wheel = build_fixture(create_source_project(workspace), environment)
+        wheel = build_fixture(
+            create_source_project(workspace),
+            environment,
+            dispatch=True,
+        )
     shutil.copy2(wheel, wheels / wheel.name)
     build_peer(workspace, wheels, full)
     build_scalar(workspace, wheels, full)

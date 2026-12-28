@@ -10,7 +10,7 @@
     <PackageTags>python;bindings;interop;nativeaot</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <Version>0.2.1</Version>
+    <Version>0.3.0</Version>
     <Description>Generate Python and C ABI bindings for annotated .NET libraries.</Description>
     <PackageType>Dependency;Template</PackageType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -24,6 +24,7 @@
     <None Include="../../docs/images/SharpBind_small_logo.png" Pack="true" PackagePath="/icon.png" />
     <None Include="../../build/SharpBind.targets" Pack="true" PackagePath="build/SharpBind.targets" />
     <None Include="../../build/SharpBind.Native.targets" Pack="true" PackagePath="build/SharpBind.Native.targets" />
+    <None Include="../../build/native/*.c" Pack="true" PackagePath="build/native/" />
     <None Include="../../build/python/**/*.py" Pack="true" PackagePath="build/python/" />
     <None Include="../../python/common-runtime/src/sharpbind_runtime/*.py" Pack="true" PackagePath="python/common-runtime/src/sharpbind_runtime/" />
     <None Include="../../python/common-runtime/native/*" Pack="true" PackagePath="python/common-runtime/native/" />

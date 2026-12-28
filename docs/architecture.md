@@ -46,6 +46,37 @@ and stages the native library and declared dependencies. Keeping generated
 outputs separate from the source tree allows a rebuild to remove obsolete
 exports without overwriting user-written Python code.
 
+## One contract with two native implementations
+
+With [CPU dispatch](configuration.md#automatic-cpu-dispatch)
+enabled, the bridge generates and compiles the managed exports once. A
+second publish reuses that managed assembly and changes the instruction
+set for Native AOT. Separate native intermediate and output directories
+keep each compiler response file, object and linked library with its
+own build. The assembly name and the schema's library name stay fixed.
+
+The platform target supplies the profile name and library extension.
+For example, staging a Linux x64 bridge named `Example` adds
+`Example.x86-64-v3.so` and `Example.x86-64-v3.probe.so` alongside
+`Example.so` in `_native/linux-x64/`.
+All three go through the same filename collision and architecture checks
+as declared dependencies. The optional probe identifies the available
+profile without adding a manifest or changing the binding schema.
+
+The probes in `build/native/` are standalone libraries compiled for the
+baseline. Windows and Linux share the CPUID checks. After confirming
+OSXSAVE, the probe checks XCR0 for XMM and YMM state. Windows also has
+to report AVX state support. On macOS, the probe queries `sysctlbyname`
+for the instructions available to the process, including CSSC. This
+avoids inferring support from a processor model or loading an optimized
+Native AOT library as a test.
+
+Keeping probes separate from the CPython buffer adapter lets scalar
+packages dispatch without loading tensor support. The provider resolves
+the path under its existing initialization lock. Once it publishes the
+configured library, every call and release uses that library without
+repeating detection.
+
 ## The runtime boundary
 
 Each installed package has its own **provider**, which connects the embedded
