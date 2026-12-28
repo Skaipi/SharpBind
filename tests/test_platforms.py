@@ -31,14 +31,15 @@ class PlatformTests(unittest.TestCase):
             return self.platforms.current_target()
 
     def test_supported_targets_and_library_names(self):
-        for system, machine, rid, suffix in [
-            ("Windows", "AMD64", "win-x64", ".dll"),
-            ("Linux", "x86_64", "linux-x64", ".so"),
-            ("Darwin", "arm64", "osx-arm64", ".dylib"),
+        for system, machine, rid, suffix, profile in [
+            ("Windows", "AMD64", "win-x64", ".dll", "x86-64-v3"),
+            ("Linux", "x86_64", "linux-x64", ".so", "x86-64-v3"),
+            ("Darwin", "arm64", "osx-arm64", ".dylib", "apple-m5"),
         ]:
             with self.subTest(system=system, machine=machine):
                 target = self.target(system, machine)
                 self.assertEqual(target.rid, rid)
+                self.assertEqual(target.cpu_profile, profile)
                 self.assertEqual(target.library_name("Example"), "Example" + suffix)
 
     def test_unsupported_architectures_are_actionable(self):

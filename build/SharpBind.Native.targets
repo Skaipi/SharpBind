@@ -25,6 +25,21 @@
     </ProjectReference>
   </ItemGroup>
 
+  <Target Name="ValidateSharpBindCpuDispatch" BeforeTargets="SharpBindPackage;WriteIlcRspFileForCompilation"
+          Condition="'$(SharpBindCpuDispatch)' != '' and '$(_SharpBindOptimized)' != 'true'">
+    <PropertyGroup>
+      <_SharpBindCpuProfile Condition="'$(RuntimeIdentifier)' == 'win-x64' or '$(RuntimeIdentifier)' == 'linux-x64'">x86-64-v3</_SharpBindCpuProfile>
+      <_SharpBindCpuProfile Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">apple-m5</_SharpBindCpuProfile>
+      <_SharpBindIlcArgs>@(IlcArg)</_SharpBindIlcArgs>
+    </PropertyGroup>
+    <Error Condition="'$(SharpBindCpuDispatch)' != '$(_SharpBindCpuProfile)'"
+           Text="SharpBindCpuDispatch supports x86-64-v3 on win-x64 and linux-x64, or apple-m5 on osx-arm64. Got '$(SharpBindCpuDispatch)' for '$(RuntimeIdentifier)'." />
+    <Error Condition="'$(_SharpBindCpuProfile)' == 'apple-m5' and !$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))"
+           Text="SharpBindCpuDispatch apple-m5 requires a .NET 11 or later bridge." />
+    <Error Condition="'$(IlcInstructionSet)' != '' or $(_SharpBindIlcArgs.Contains('--instruction-set'))"
+           Text="SharpBindCpuDispatch requires the portable Native AOT baseline. Remove IlcInstructionSet and any --instruction-set compiler arguments." />
+  </Target>
+
   <Target
       Name="GeneratePythonBindings"
       BeforeTargets="CoreCompile"
@@ -64,7 +79,10 @@
         Condition="!$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net9.0'))"
         Text="SharpBind binding projects require .NET 9.0 or higher." />
 
+    <!-- Native AOT still visits CoreCompile during a NoBuild publish. Keep the
+         same Compile item but generate the contract only on the first pass. -->
     <Exec
+        Condition="'$(_SharpBindOptimized)' != 'true'"
         Command="dotnet &quot;$(SharpBindGeneratorPath)&quot; --assembly &quot;$(_SharpBindResolvedInputAssembly)&quot; --native &quot;$(SharpBindNativeOutput)&quot; --library &quot;$(AssemblyName)&quot; $(_SharpBindArguments)" />
 
     <Error
@@ -114,7 +132,56 @@
            Text="SharpBindPythonProject must name the Python project directory containing pyproject.toml: $(_SharpBindPythonProjectFullPath)" />
     <Error Condition="!Exists('$(SharpBindPythonToolsPath)/package.py')"
            Text="SharpBind's bundled Python packaging tools are missing: $(SharpBindPythonToolsPath)" />
-    <Exec Command="&quot;$(SharpBindPythonExecutable)&quot; &quot;$(SharpBindPythonToolsPath)/package.py&quot; --project &quot;$(_SharpBindPythonProjectFullPath)&quot; --native-project &quot;$(MSBuildProjectFullPath)&quot; --configuration &quot;$(Configuration)&quot; --output &quot;$(_SharpBindWheelOutputFullPath)&quot; $(_SharpBindPackageArguments)" />
+    <!-- Pass command-line opt-ins through to the separate MSBuild process. -->
+    <Exec EnvironmentVariables="SharpBindCpuDispatch=$(SharpBindCpuDispatch)"
+          Command="&quot;$(SharpBindPythonExecutable)&quot; &quot;$(SharpBindPythonToolsPath)/package.py&quot; --project &quot;$(_SharpBindPythonProjectFullPath)&quot; --native-project &quot;$(MSBuildProjectFullPath)&quot; --configuration &quot;$(Configuration)&quot; --output &quot;$(_SharpBindWheelOutputFullPath)&quot; $(_SharpBindPackageArguments)" />
+  </Target>
+
+  <Target Name="BuildSharpBindCpuProbe" DependsOnTargets="ValidateSharpBindCpuDispatch"
+          Condition="'$(SharpBindCpuDispatch)' != ''">
+    <PropertyGroup>
+      <_SharpBindProbeSource>$(MSBuildThisFileDirectory)native/$(_SharpBindCpuProfile).c</_SharpBindProbeSource>
+      <_SharpBindProbe>$(AssemblyName).$(_SharpBindCpuProfile).probe$(NativeBinaryExt)</_SharpBindProbe>
+    </PropertyGroup>
+
+    <!-- Reuse the toolchain resolved by the portable publish. Never compile
+         the probe with the instruction set that it is supposed to detect. -->
+    <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+      <_SharpBindCompiler>$(CppCompiler)</_SharpBindCompiler>
+      <_SharpBindCompiler Condition="'$(CppCompiler)' == ''">$(_CppToolsDirectory)cl.exe</_SharpBindCompiler>
+      <_SharpBindLibraryPaths>@(AdditionalNativeLibraryDirectories->'/LIBPATH:&quot;%(Identity)&quot;', ' ')</_SharpBindLibraryPaths>
+    </PropertyGroup>
+    <Exec Condition="'$(RuntimeIdentifier)' == 'win-x64'" WorkingDirectory="$(PublishDir)" EnvironmentVariables="CL=;_CL_="
+          Command="&quot;$(_SharpBindCompiler)&quot; /nologo /O2 /c &quot;$(_SharpBindProbeSource)&quot; /Foprobe.obj" />
+    <Exec Condition="'$(RuntimeIdentifier)' == 'win-x64'" WorkingDirectory="$(PublishDir)"
+          Command="&quot;$(CppLinker)&quot; /NOLOGO /DLL /NOENTRY /NODEFAULTLIB /OUT:&quot;$(_SharpBindProbe)&quot; probe.obj kernel32.lib $(_SharpBindLibraryPaths)" />
+    <Exec Condition="'$(RuntimeIdentifier)' == 'linux-x64'" WorkingDirectory="$(PublishDir)"
+          Command="&quot;$(CppLinker)&quot; -O2 -march=x86-64 -fPIC -shared &quot;$(_SharpBindProbeSource)&quot; -o &quot;$(_SharpBindProbe)&quot;" />
+    <Exec Condition="'$(RuntimeIdentifier)' == 'osx-arm64'" WorkingDirectory="$(PublishDir)"
+          Command="&quot;$(CppLinker)&quot; -O2 -arch arm64 -mmacosx-version-min=14.0 -dynamiclib &quot;$(_SharpBindProbeSource)&quot; -o &quot;$(_SharpBindProbe)&quot;" />
+  </Target>
+
+  <Target Name="BuildSharpBindCpuDispatch" DependsOnTargets="BuildSharpBindCpuProbe"
+          Condition="'$(SharpBindCpuDispatch)' != ''">
+    <PropertyGroup>
+      <_SharpBindVariant>$(PublishDir)$(AssemblyName).$(_SharpBindCpuProfile)$(NativeBinaryExt)</_SharpBindVariant>
+      <_SharpBindInstructionSet>$(_SharpBindCpuProfile)</_SharpBindInstructionSet>
+      <!-- .NET 9 used a different spelling for the same profile. -->
+      <_SharpBindInstructionSet Condition="'$(TargetFrameworkVersion)' == 'v9.0'">x86-x64-v3</_SharpBindInstructionSet>
+    </PropertyGroup>
+
+    <!-- Publish the same managed bridge again. Only the native compiler, linker
+         and publish outputs need separate paths. Never change AssemblyName. -->
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Publish"
+             Properties="_SharpBindOptimized=true;NoBuild=true;
+                         IlcInstructionSet=$(_SharpBindInstructionSet);
+                         NativeIntermediateOutputPath=$(NativeIntermediateOutputPath)$(_SharpBindCpuProfile)/;
+                         NativeOutputPath=$(NativeOutputPath)$(_SharpBindCpuProfile)/;
+                         PublishDir=$(PublishDir)$(_SharpBindCpuProfile)/" />
+    <Copy SourceFiles="$(PublishDir)$(_SharpBindCpuProfile)/$(AssemblyName)$(NativeBinaryExt)" DestinationFiles="$(_SharpBindVariant)" />
+    <ItemGroup>
+      <_SharpBindCpuLibraries Include="$(_SharpBindVariant);$(PublishDir)$(_SharpBindProbe)" />
+    </ItemGroup>
   </Target>
 
   <!-- Stage the bridge and explicitly declared dependencies only.
@@ -123,7 +190,8 @@
   <Target
       Name="StageSharpBindNativeLibrary"
       AfterTargets="Publish"
-      Condition="'$(SharpBindPythonPackageOutput)' != ''">
+      DependsOnTargets="BuildSharpBindCpuDispatch"
+      Condition="'$(SharpBindPythonPackageOutput)' != '' and '$(_SharpBindOptimized)' != 'true'">
 
     <Error
         Condition="'$(RuntimeIdentifier)' != 'win-x64'
@@ -149,6 +217,7 @@
       <_SharpBindUniqueLibraryNames Remove="@(_SharpBindUniqueLibraryNames)" />
 
       <_SharpBindPackageLibrary Include="$(_SharpBindPublishedLibrary)" />
+      <_SharpBindPackageLibrary Include="@(_SharpBindCpuLibraries)" />
       <_SharpBindPackageLibrary Include="@(SharpBindNativeDependency)" />
     </ItemGroup>
 

@@ -87,6 +87,7 @@ the bridge project so the inner publish also sees them.
 | `SharpBindPythonExecutable` | Interpreter with the required build tools. Defaults to `python` on `PATH`. Use an absolute path to select a virtual environment. |
 | `SharpBindWheelOutput` | Destination for the validated wheel. Defaults to `dist/` in the Python project. |
 | `SharpBindLocalWheel` | Skip platform repair when `true`. Defaults to `false`. |
+| `SharpBindCpuDispatch` | Optional [CPU profile](#automatic-cpu-dispatch) for a second Native AOT build. Leave empty for a single library. |
 | `SharpBindPythonModuleName` | Overrides `[tool.sharpbind].module` for packaging. Must match the module directory under `src/`. |
 | `SharpBindNativeOutput` | Directory for generated C#, C header and schema. Defaults under the bridge's `obj/SharpBind/` for direct builds. Packaging uses temporary staging. |
 | `SharpBindStrictDocumentation` | When `true`, reject missing summaries and parameter descriptions. Defaults to non-strict checks. |
@@ -137,3 +138,46 @@ bridge itself. The build validates the library format and architecture.
 Globalization is an application decision. Linux applications that rely on
 ICU must arrange for it to be available, or choose invariant globalization
 if that meets their requirements.
+
+### Automatic CPU dispatch
+
+Enable dispatch in the **bridge** after setting `RuntimeIdentifier`. Choose
+the property group for each platform where your application benefits from
+the additional instructions. Build with `SharpBindPackage` as usual.
+
+```xml
+<PropertyGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' or '$(RuntimeIdentifier)' == 'linux-x64'">
+  <SharpBindCpuDispatch>x86-64-v3</SharpBindCpuDispatch>
+</PropertyGroup>
+<PropertyGroup Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">
+  <SharpBindCpuDispatch>apple-m5</SharpBindCpuDispatch>
+</PropertyGroup>
+```
+
+| Runtime identifier | Profile | Bridge target | Additional instructions |
+| --- | --- | --- | --- |
+| `win-x64`, `linux-x64` | `x86-64-v3` | .NET 9 or later | AVX2, FMA and the rest of the v3 profile |
+| `osx-arm64` | `apple-m5` | .NET 11 or later | Common Short Sequence Compression (CSSC) over the Apple M1 baseline |
+
+On Apple Silicon, Native AOT already targets the Apple M1 instruction set,
+including Advanced SIMD. The .NET 11 [compiler profiles](https://github.com/dotnet/runtime/blob/v11.0.0/src/coreclr/tools/Common/JitInterface/ThunkGenerator/InstructionSetDesc.txt)
+for M2 through M4 have the same instruction set as M1. The M5 profile adds
+scalar instructions. Code that explicitly uses x86 intrinsics still needs
+a portable or ARM implementation to use SIMD on Apple Silicon.
+
+The wheel includes the normal Native AOT build for the bridge's target
+framework, the requested optimized build and a small CPU probe. Leave
+`IlcInstructionSet` and direct `--instruction-set` arguments
+unset. The build host's CPU does not determine the portable baseline.
+Requesting a profile for an unsupported platform or framework fails the build.
+
+Python imports and type hints stay the same. On first use the provider
+selects the optimized library only when the processor and operating system
+support the full profile. An unavailable probe selects the portable library. A
+missing library, loader failure or missing export in the selected build
+still raises an error.
+
+Budget for another native compilation and roughly another compressed copy
+of the bridge in the wheel. Both implementations share the same declared
+native dependencies. Those dependencies must also work on the baseline
+processor. Measure the benefit on your workload before enabling dispatch.

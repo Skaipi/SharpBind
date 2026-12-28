@@ -12,15 +12,20 @@ class PlatformTarget:
     rid: str
     suffix: str
     wheel_platform: str
+    cpu_profile: str | None = None
 
     def library_name(self, name):
         return name + self.suffix
 
 
 _TARGETS = {
-    ("Windows", "x86_64"): PlatformTarget("win-x64", ".dll", "win_amd64"),
-    ("Linux", "x86_64"): PlatformTarget("linux-x64", ".so", "linux_x86_64"),
-    ("Darwin", "arm64"): PlatformTarget("osx-arm64", ".dylib", "macosx_14_0_arm64"),
+    ("Windows", "x86_64"): PlatformTarget("win-x64", ".dll", "win_amd64", "x86-64-v3"),
+    ("Linux", "x86_64"): PlatformTarget(
+        "linux-x64", ".so", "linux_x86_64", "x86-64-v3"
+    ),
+    ("Darwin", "arm64"): PlatformTarget(
+        "osx-arm64", ".dylib", "macosx_14_0_arm64", "apple-m5"
+    ),
 }
 
 

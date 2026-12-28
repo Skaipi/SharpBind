@@ -17,17 +17,31 @@ _ERRORS = {
 }
 
 
+def _cpu_supported(probe):
+    try:
+        if not probe.is_file():
+            return False
+        supports = ct.CDLL(str(probe)).sharpbind_cpu_supported
+        supports.argtypes = []
+        supports.restype = ct.c_int
+        return supports() == 1
+    except (OSError, AttributeError):
+        return False
+
+
 def _runtime_path(library, package_file):
     try:
         target = current_target()
     except ValueError as error:
         raise NotImplementedError(str(error)) from error
-    return (
-        Path(package_file).resolve().parent
-        / "_native"
-        / target.rid
-        / target.library_name(library)
-    )
+    native = Path(package_file).resolve().parent / "_native" / target.rid
+    if target.cpu_profile:
+        variant = f"{library}.{target.cpu_profile}"
+        # A missing or broken selected bridge is a packaging error. Only the
+        # capability check may fall back to the portable implementation.
+        if _cpu_supported(native / target.library_name(f"{variant}.probe")):
+            return native / target.library_name(variant)
+    return native / target.library_name(library)
 
 
 class NativeProvider:
@@ -64,8 +78,13 @@ class NativeProvider:
                 raise FileNotFoundError(f"Native library is missing: {path}")
             if os.name == "nt" and self._dll_directory is None:
                 self._dll_directory = os.add_dll_directory(str(path.parent))
-            lib = ct.CDLL(str(path))
-            self._configure_exports(lib)
+            try:
+                lib = ct.CDLL(str(path))
+                self._configure_exports(lib)
+            except (OSError, RuntimeError) as error:
+                # Windows loader errors can omit the name of the selected DLL.
+                error.add_note(f"Native library: {path}")
+                raise
             # Publish only after every ctypes signature is configured; another thread
             # may take the unlocked fast path as soon as lib becomes visible.
             self.lib = lib
